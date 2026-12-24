@@ -1,0 +1,20 @@
+/* Lingshu Desktop brand mark and wordmark visual refinement in workspace chrome. */
+body .app-user-workspace .app-workspace-brand-mark {
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 7px !important;
+    box-shadow: none !important;
+}
+
+body .app-user-workspace .app-workspace-brand-mark img {
+    width: 26px !important;
+    height: 26px !important;
+    border-radius: 6px !important;
+    object-fit: contain !important;
+    object-position: center !important;
+}
+
+body .app-user-workspace .app-workspace-brand-wordmark {
+    letter-spacing: 0.02em;
+    font-weight: 600;
+}

@@ -1,0 +1,325 @@
+package task
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"infinite-canvas/backend/internal/kernel"
+	"infinite-canvas/backend/internal/model"
+)
+
+func (s *Service) admit(userID string, req CreateRequest) (*model.Task, error) {
+	operationKey, err := ClientOperationID(req.Input)
+	if err != nil {
+		return nil, err
+	}
+	var operationHash string
+	if operationKey != "" {
+		operationHash, err = ClientOperationHash(req)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if operationKey != "" {
+		if s.store == nil {
+			return nil, kernel.WrapAppError(kernel.CodeInternal, "任务服务不可用", errStoreRequired)
+		}
+		existing, lookupErr := s.store.TaskByClientOperation(userID, operationKey)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if existing != nil {
+			return admitExisting(*existing, req, s.deps.Present)
+		}
+	}
+	if strings.TrimSpace(req.AdmissionID) == "" && IsRetiredAgentTaskInput(req.Operation, req.Input) {
+		return nil, kernel.BadAuthRequest(RetiredAgentBoundaryMessage)
+	}
+	if err := s.requireAdmitCollaborators(); err != nil {
+		return nil, err
+	}
+	if s.deps.Runtime.IsDraining() {
+		return nil, drainError(DrainCreateMessage)
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	taskType := strings.TrimSpace(req.Type)
+	deferImageEmptyPrompt := prompt == "" && taskType == "canvas_image" && canDeferEmptyImagePrompt(req.Input)
+	if prompt == "" && !allowsEmptyPrompt(taskType, req.Input) && !deferImageEmptyPrompt {
+		return nil, kernel.BadAuthRequest(PromptRequiredMessage)
+	}
+	if err := ValidateType(taskType); err != nil {
+		return nil, kernel.BadAuthRequest(err.Error())
+	}
+	normalizedInput, err := NormalizeInput(req.Input)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateRetryType(userID, taskType, normalizedInput); err != nil {
+		return nil, err
+	}
+	explicitLingshu := strings.EqualFold(strings.TrimSpace(req.Provider), LingshuProviderName) ||
+		strings.EqualFold(strings.TrimSpace(kernel.StringValue(normalizedInput["provider"])), LingshuProviderName) ||
+		normalizedInput["lingshu"] != nil
+	useLingshu := (explicitLingshu || s.deps.Lingshu != nil) && IsLingshuImageTask(taskType, req.Provider, req.LogicalModelID, normalizedInput)
+
+	var (
+		selected        SelectResult
+		lingshuAdmitted LingshuAdmissionResult
+	)
+	if useLingshu {
+		if s.deps.Lingshu == nil {
+			return nil, unavailable()
+		}
+		if s.deps.Media.ContainsInlineData(normalizedInput) {
+			return nil, kernel.BadAuthRequest(InlineMediaRejectedMessage)
+		}
+		normalizedInput["mode"] = "image"
+		normalizedInput["provider"] = LingshuProviderName
+		admitted, admitErr := s.deps.Lingshu.ValidateAdmission(req.Context, userID, prompt, normalizedInput)
+		if admitErr != nil {
+			return nil, admitErr
+		}
+		lingshuAdmitted = admitted
+	} else {
+		normalizedInput, err = s.deps.Secrets.ResolveManaged(req.Context, userID, normalizedInput)
+		if err != nil {
+			return nil, err
+		}
+		selected, err = s.deps.Catalog.Select(userID, SelectRequest{
+			Input:          normalizedInput,
+			Model:          req.Model,
+			LogicalModelID: strings.TrimSpace(req.LogicalModelID),
+			Type:           taskType,
+			Operation:      req.Operation,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if selected.Input != nil {
+			normalizedInput = selected.Input
+		}
+		if strings.HasPrefix(taskType, "video_") {
+			if !s.deps.Catalog.HasExecutableVideoConfig(normalizedInput) {
+				if mode, _ := normalizedInput["mode"].(string); mode != "video" {
+					return nil, kernel.BadAuthRequest(VideoModeRequiredMessage)
+				}
+				return nil, kernel.BadAuthRequest(VideoConfigRequiredMessage)
+			}
+		}
+		if err := s.deps.Catalog.RequireCustomChannels(normalizedInput); err != nil {
+			return nil, err
+		}
+		if deferImageEmptyPrompt {
+			// Authoritative empty-prompt check happens inside Catalog.ValidateCapability;
+			// never let a smuggled non-empty input["prompt"] hide an empty req.Prompt.
+			normalizedInput["prompt"] = ""
+			if strings.TrimSpace(kernel.StringValue(normalizedInput["mode"])) == "" {
+				normalizedInput["mode"] = "image"
+			}
+		} else if normalizedInput["mode"] == "image" && strings.TrimSpace(kernel.StringValue(normalizedInput["prompt"])) == "" {
+			// Match execution's fallback for image requests with only a task-level prompt.
+			normalizedInput["prompt"] = prompt
+		}
+		if err := s.deps.Catalog.ValidateCapability(normalizedInput); err != nil {
+			return nil, err
+		}
+		if s.deps.Media.ContainsInlineData(normalizedInput) {
+			return nil, kernel.BadAuthRequest(InlineMediaRejectedMessage)
+		}
+		if err := validateMediaTransportContext(req.Context, s.deps.Media, userID, normalizedInput); err != nil {
+			return nil, err
+		}
+	}
+
+	textReplay := s.deps.TextReplay.IsRequest(normalizedInput)
+	limit, err := s.deps.Policy.ActiveTaskLimit()
+	if err != nil {
+		return nil, err
+	}
+	if !textReplay {
+		if s.store == nil {
+			return nil, localStorageFailed(errStoreRequired)
+		}
+		activeTasks, err := s.store.ActiveTaskCount(userID)
+		if err != nil {
+			return nil, localStorageFailed(err)
+		}
+		if activeTasks >= int64(limit) {
+			return nil, activeLimitError(limit)
+		}
+	}
+
+	task := model.Task{
+		ID:        s.newID(),
+		UserID:    userID,
+		TraceID:   req.TraceID,
+		RequestID: req.RequestID,
+		ProjectID: req.ProjectID,
+		Type:      taskType,
+		Status:    model.TaskStatusQueued,
+		Stage:     "等待队列调度",
+		Progress:  5,
+		Prompt:    prompt,
+		Operation: req.Operation,
+		Provider:  req.Provider,
+		Model:     req.Model,
+	}
+	if textReplay {
+		task.Status = model.TaskStatusTextReplay
+		task.Stage = "文本持久化（前端自管）"
+		task.Model = strings.TrimSpace(req.Model)
+	}
+	if operationKey != "" {
+		task.ClientOperationID = &operationKey
+		task.ClientOperationHash = operationHash
+	}
+	if id := strings.TrimSpace(req.AdmissionID); id != "" {
+		task.ID = id
+	}
+	if useLingshu {
+		task.Provider = LingshuProviderName
+		if lingshuAdmitted.Operation != "" {
+			task.Operation = lingshuAdmitted.Operation
+		}
+		if lingshuAdmitted.Model != "" {
+			task.Model = lingshuAdmitted.Model
+		}
+	} else if !textReplay && selected.Binding != nil {
+		binding := selected.Binding
+		task.LogicalModelID = binding.LogicalModelID
+		task.LogicalModelRevisionID = binding.LogicalModelRevisionID
+		task.RouteID = binding.RouteID
+		task.ChannelModelID = binding.ChannelModelID
+		task.RouteRun = 1
+		task.Model = binding.Model
+		task.Provider = "managed"
+	}
+	if err := ensureProjectActiveContext(req.Context, s.deps.Projects, userID, req.ProjectID); err != nil {
+		return nil, err
+	}
+	if req.PrepareOnly {
+		encoded, encodeErr := encodeTaskInput(normalizedInput)
+		if encodeErr != nil {
+			return nil, encodeErr
+		}
+		task.InputJSON = encoded
+		return &task, nil
+	}
+	if err := s.deps.Secrets.Protect(normalizedInput); err != nil {
+		return nil, err
+	}
+	inputJSON, err := encodeTaskInput(normalizedInput)
+	if err != nil {
+		return nil, err
+	}
+	task.InputJSON = inputJSON
+	task.TeamID = resolveAdmissionTeamID(req.Context, inputJSON)
+	if s.deps.Persist == nil {
+		return nil, localStorageFailed(errors.New("task persistence is required"))
+	}
+	if s.deps.Present == nil {
+		return nil, unavailable()
+	}
+	err = createAdmittedContext(req.Context, s.deps.Persist, &task, limit)
+	if mapped, mapErr := mapPersistError(err, req, s.deps.Present, limit); mapErr != nil || mapped != nil {
+		return mapped, mapErr
+	}
+	if !textReplay && s.deps.Activity != nil {
+		s.deps.Activity.Record(userID, "task", 1)
+	}
+	if textReplay {
+		s.log(userID, task.ID, "info", "文本持久化任务已创建（前端自管）", "")
+	} else {
+		s.log(userID, task.ID, "info", "任务已进入队列", "")
+	}
+	return presentTask(s.deps.Present, task)
+}
+
+func (s *Service) requireAdmitCollaborators() error {
+	if s.deps.Runtime == nil || s.deps.Catalog == nil || s.deps.Secrets == nil || s.deps.Media == nil || s.deps.Projects == nil || s.deps.Policy == nil || s.deps.TextReplay == nil {
+		return unavailable()
+	}
+	return nil
+}
+
+func allowsEmptyPrompt(taskType string, input map[string]any) bool {
+	if input == nil {
+		return false
+	}
+	metadata, _ := input["metadata"].(map[string]any)
+	if metadata == nil {
+		return false
+	}
+	if taskType == "canvas_audio" {
+		audioOp, _ := metadata["audioOperation"].(string)
+		return strings.TrimSpace(audioOp) == "stem_separation"
+	}
+	if taskType != "canvas_video" && !strings.HasPrefix(taskType, "video_") {
+		return false
+	}
+	if videoOp, _ := metadata["videoOperation"].(string); strings.TrimSpace(videoOp) == "video_translation" || strings.TrimSpace(videoOp) == "depth_capture" {
+		return true
+	}
+	draftID, _ := metadata["videoDraftTaskId"].(string)
+	return strings.TrimSpace(draftID) != ""
+}
+
+// canDeferEmptyImagePrompt only defers admission prompt rejection until
+// ResolveManaged + Catalog.Select + Catalog.ValidateCapability verify the
+// authoritative model capability (never trusting client capabilityConfig here).
+func canDeferEmptyImagePrompt(input map[string]any) bool {
+	if input == nil {
+		return false
+	}
+	refs, ok := input["referenceImages"].([]any)
+	if !ok || len(refs) == 0 {
+		return false
+	}
+	if metadata, _ := input["metadata"].(map[string]any); metadata != nil {
+		if maskMode, _ := metadata["maskEditMode"].(string); strings.TrimSpace(maskMode) != "" {
+			return false
+		}
+		if metadata["maskRegion"] != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func validateMediaTransportContext(ctx context.Context, media Media, userID string, input map[string]any) error {
+	if ctxMedia, ok := media.(interface {
+		ValidateTransportContext(context.Context, string, map[string]any) error
+	}); ok {
+		return ctxMedia.ValidateTransportContext(ctx, userID, input)
+	}
+	return media.ValidateTransport(userID, input)
+}
+
+func ensureProjectActiveContext(ctx context.Context, projects Projects, userID, scopeID string) error {
+	if ctxProjects, ok := projects.(interface {
+		EnsureActiveContext(context.Context, string, string) error
+	}); ok {
+		return ctxProjects.EnsureActiveContext(ctx, userID, scopeID)
+	}
+	return projects.EnsureActive(userID, scopeID)
+}
+
+func createAdmittedContext(ctx context.Context, persist Persistence, task *model.Task, limit int) error {
+	if ctxPersist, ok := persist.(interface {
+		CreateAdmittedContext(context.Context, *model.Task, int) error
+	}); ok {
+		return ctxPersist.CreateAdmittedContext(ctx, task, limit)
+	}
+	return persist.CreateAdmitted(task, limit)
+}
+
+func encodeTaskInput(input map[string]any) (string, error) {
+	encoded, err := json.Marshal(input)
+	if err != nil {
+		return "", fmt.Errorf("序列化任务输入失败：%w", err)
+	}
+	return string(encoded), nil
+}

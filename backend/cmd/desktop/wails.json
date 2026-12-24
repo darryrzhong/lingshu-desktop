@@ -1,0 +1,24 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "LingshuDesktop",
+  "outputfilename": "LingshuDesktop",
+  "info": {
+    "protocols": [
+      {
+        "scheme": "lingshu-desktop",
+        "description": "Lingshu Desktop link",
+        "role": "Viewer"
+      }
+    ]
+  },
+  "frontend:dir": "../../../web",
+  "frontend:install": "bun install --frozen-lockfile",
+  "frontend:build": "bun run build:desktop",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "http://127.0.0.1:3000",
+  "assetdir": "frontend/dist",
+  "wailsjsdir": "frontend/wailsjs",
+  "author": {
+    "name": "Lingshu Desktop"
+  }
+}

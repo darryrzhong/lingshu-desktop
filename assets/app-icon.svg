@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">灵枢画布 (Lingshu Desktop) 应用图标</title>
+  <desc id="desc">玄墨渐变圆角底板搭配琉璃青蓝与靛青几何星枢画布徽标。</desc>
+  <defs>
+    <linearGradient id="app-bg" x1="96" y1="64" x2="928" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A2744" />
+      <stop offset="50%" stop-color="#101726" />
+      <stop offset="100%" stop-color="#090D18" />
+    </linearGradient>
+    <linearGradient id="app-border" x1="120" y1="96" x2="904" y2="928" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.45" />
+    </linearGradient>
+    <linearGradient id="app-ring" x1="224" y1="192" x2="800" y2="832" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="55%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#22D3EE" />
+    </linearGradient>
+    <linearGradient id="app-star" x1="336" y1="256" x2="688" y2="768" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC" />
+      <stop offset="52%" stop-color="#7DD3FC" />
+      <stop offset="100%" stop-color="#818CF8" />
+    </linearGradient>
+    <radialGradient id="app-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32" />
+      <stop offset="65%" stop-color="#6366F1" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#0B1020" stop-opacity="0" />
+    </radialGradient>
+    <clipPath id="app-shape">
+      <rect x="24" y="24" width="976" height="976" rx="220" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#app-shape)">
+    <rect x="24" y="24" width="976" height="976" fill="url(#app-bg)" />
+    <circle cx="512" cy="512" r="360" fill="url(#app-glow)" />
+    <rect x="268" y="268" width="488" height="488" rx="112" transform="rotate(45 512 512)" stroke="url(#app-ring)" stroke-width="52" stroke-linejoin="round" />
+    <path d="M512 248C526.4 396 628 497.6 776 512C628 526.4 526.4 628 512 776C497.6 628 396 526.4 248 512C396 497.6 497.6 396 512 248Z" fill="url(#app-star)" />
+    <circle cx="512" cy="512" r="56" fill="#F8FAFC" />
+    <circle cx="768" cy="256" r="36" fill="#38BDF8" />
+  </g>
+  <rect x="30" y="30" width="964" height="964" rx="214" fill="none" stroke="url(#app-border)" stroke-width="12" />
+</svg>

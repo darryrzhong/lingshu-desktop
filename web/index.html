@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN" class="dark font-sans" style="color-scheme: dark">
+    <head>
+        <meta charset="UTF-8" />
+        <base href="/" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="description" content="灵枢画布（Lingshu Desktop）-- 本地优先的 AI 图片创作画布桌面端" />
+        <link rel="icon" href="/lingshu-logo.svg" type="image/svg+xml" />
+        <link rel="stylesheet" href="/src/styles/globals.css" />
+        <title>灵枢画布</title>
+        <style>
+            html,
+            body {
+                margin: 0;
+                background: var(--background, #0b0e14);
+            }
+        </style>
+        <script>
+            // Match the saved preference before the first paint; invalid storage stays dark.
+            let theme = "dark";
+            try {
+                if (JSON.parse(localStorage.getItem("infinite-canvas:theme_store"))?.state?.theme === "light") theme = "light";
+            } catch {}
+            document.documentElement.classList.toggle("dark", theme === "dark");
+            document.documentElement.style.colorScheme = theme;
+            document.documentElement.style.setProperty("--background", theme === "dark" ? "#0b0e14" : "#f4f6fb");
+        </script>
+    </head>
+    <body class="bg-background text-foreground antialiased">
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

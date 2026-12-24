@@ -1,0 +1,394 @@
+package asset
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"infinite-canvas/backend/internal/assets"
+	"infinite-canvas/backend/internal/kernel"
+	"infinite-canvas/backend/internal/model"
+	"infinite-canvas/backend/internal/repository"
+
+	"gorm.io/gorm"
+)
+
+type ResourceUsage struct {
+	Kind  string
+	ID    string
+	Title string
+}
+
+func OccupiedMessage(usages []ResourceUsage) string {
+	seen := map[string]struct{}{}
+	labels := make([]string, 0, len(usages))
+	for _, usage := range usages {
+		key := usage.Kind + "\x00" + usage.ID
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		title := strings.TrimSpace(usage.Title)
+		if title == "" {
+			title = usage.ID
+		}
+		title = kernel.TruncateRunes(title, 32)
+		labels = append(labels, usage.Kind+"「"+title+"」")
+	}
+	if len(labels) == 0 {
+		return ""
+	}
+	sort.Strings(labels)
+	visible := labels
+	if len(visible) > 3 {
+		visible = append(append([]string{}, visible[:3]...), fmt.Sprintf("等 %d 处", len(labels)))
+	}
+	return "素材仍被" + strings.Join(visible, "、") + "引用，请先在对应画布、任务或业务记录中解除引用后再删除"
+}
+
+func StorageIdentity(resource *model.Resource) string {
+	if resource == nil {
+		return ""
+	}
+	provider := strings.ToLower(strings.TrimSpace(resource.Provider))
+	if provider == "" {
+		provider = "local"
+	}
+	return strings.Join([]string{provider, resource.Endpoint, resource.Bucket, resource.ObjectKey}, "\x00")
+}
+
+func DeletionJobs(userID string, physicalObjects map[string]*model.Resource) []model.ResourceDeletionJob {
+	keys := make([]string, 0, len(physicalObjects))
+	for key := range physicalObjects {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	now := time.Now()
+	jobs := make([]model.ResourceDeletionJob, 0, len(keys))
+	for _, key := range keys {
+		resource := physicalObjects[key]
+		jobs = append(jobs, model.ResourceDeletionJob{
+			ID: kernel.NewID(), UserID: userID, ResourceID: resource.ID,
+			Provider: resource.Provider, Endpoint: resource.Endpoint, Bucket: resource.Bucket,
+			StorageSettingID: resource.StorageSettingID, ObjectKey: resource.ObjectKey,
+			Status: model.ResourceDeletionStatusPending, NextAttemptAt: now,
+		})
+	}
+	return jobs
+}
+
+func normalizeExpectedAssetStatus(values []string) (string, error) {
+	if len(values) == 0 {
+		return "", nil
+	}
+	value := strings.TrimSpace(values[0])
+	if value == "" {
+		return "", nil
+	}
+	if value != string(model.AssetVersionStatusArchived) {
+		return "", kernel.BadAuthRequest("删除条件无效")
+	}
+	return value, nil
+}
+
+func (s *Service) DeleteUserAssetWithResources(userID string, assetID string, expectedStatus ...string) error {
+	if s == nil || s.repo == nil {
+		return ResourceMissing()
+	}
+	expected, err := normalizeExpectedAssetStatus(expectedStatus)
+	if err != nil {
+		return err
+	}
+	asset, err := s.repo.AssetForUser(userID, assetID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return AssetNotFound()
+		}
+		return err
+	}
+	if expected != "" && string(asset.Status) != expected {
+		return TrashStatusConflict()
+	}
+	assetReferences, err := s.repo.AssetBusinessReferences(userID, assetID)
+	if err != nil {
+		return err
+	}
+	versions, representations, err := s.repo.AssetResourceRecords(assetID)
+	if err != nil {
+		return err
+	}
+
+	resourceIDs := map[string]struct{}{}
+	if err := assets.CollectOwnedDocumentReferences(asset.PayloadJSON, resourceIDs); err != nil {
+		return UnreadableAssetDocument("asset")
+	}
+	for _, version := range versions {
+		if err := assets.CollectOwnedDocumentReferences(version.DefinitionJSON, resourceIDs); err != nil {
+			return UnreadableAssetDocument("version")
+		}
+	}
+	for _, representation := range representations {
+		if resourceID := assets.ValidID(representation.ResourceID); resourceID != "" {
+			resourceIDs[resourceID] = struct{}{}
+		}
+		if err := assets.CollectOwnedDocumentReferences(representation.MetadataJSON, resourceIDs); err != nil {
+			return UnreadableAssetDocument("representation")
+		}
+	}
+
+	candidateIDs := assets.SortedIDs(resourceIDs)
+	var resources []model.Resource
+	if s.cloud != nil {
+		for _, id := range candidateIDs {
+			res, lookupErr := s.cloud.LookupResource(s.effectiveContext(), userID, id)
+			if lookupErr != nil {
+				var appErr *kernel.AppError
+				if errors.Is(lookupErr, gorm.ErrRecordNotFound) || (errors.As(lookupErr, &appErr) && appErr.Status == http.StatusNotFound) {
+					continue
+				}
+				return lookupErr
+			}
+			if res != nil {
+				resources = append(resources, *res)
+			}
+		}
+	} else {
+		var err error
+		resources, err = s.repo.ResourcesForUserIDs(userID, candidateIDs)
+		if err != nil {
+			return err
+		}
+	}
+	ownedIDs := make([]string, 0, len(resources))
+	ownedIDSet := make(map[string]struct{}, len(resources))
+	for _, resource := range resources {
+		ownedIDs = append(ownedIDs, resource.ID)
+		ownedIDSet[resource.ID] = struct{}{}
+	}
+
+	usages := make([]ResourceUsage, 0, len(assetReferences))
+	for _, reference := range assetReferences {
+		usages = append(usages, ResourceUsage{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
+	}
+	var twinAssetIDs []string
+	if len(ownedIDs) > 0 {
+		var twinErr error
+		twinAssetIDs, twinErr = s.repo.TwinAutoGeneratedAssetIDs(userID, assetID, ownedIDs, expected)
+		if twinErr != nil {
+			return twinErr
+		}
+		excludingAssetIDs := append([]string{assetID}, twinAssetIDs...)
+		snapshot, snapshotErr := s.repo.ResourceReferenceSnapshotExcluding(userID, excludingAssetIDs, ownedIDs)
+		if snapshotErr != nil {
+			return snapshotErr
+		}
+		retainedResourceIDs := map[string]struct{}{}
+		for _, reference := range snapshot.Direct {
+			if _, exists := ownedIDSet[reference.ResourceID]; exists {
+				retainedResourceIDs[reference.ResourceID] = struct{}{}
+			}
+		}
+		for _, document := range snapshot.Documents {
+			if document.PrimaryMatchedIDs != nil || document.SecondaryMatchedIDs != nil {
+				for _, resourceID := range document.PrimaryMatchedIDs {
+					if _, exists := ownedIDSet[resourceID]; exists {
+						retainedResourceIDs[resourceID] = struct{}{}
+					}
+				}
+				for _, resourceID := range document.SecondaryMatchedIDs {
+					if _, exists := ownedIDSet[resourceID]; exists {
+						retainedResourceIDs[resourceID] = struct{}{}
+					}
+				}
+				continue
+			}
+			referencedIDs := assets.DocumentReferencedIDs(document.PrimaryJSON, ownedIDSet)
+			for resourceID := range assets.DocumentReferencedIDs(document.SecondaryJSON, ownedIDSet) {
+				referencedIDs[resourceID] = struct{}{}
+			}
+			if len(referencedIDs) > 0 {
+				for resourceID := range referencedIDs {
+					retainedResourceIDs[resourceID] = struct{}{}
+				}
+			}
+		}
+		if len(retainedResourceIDs) > 0 {
+			deletableOwnedIDs := ownedIDs[:0]
+			for _, resourceID := range ownedIDs {
+				if _, retained := retainedResourceIDs[resourceID]; !retained {
+					deletableOwnedIDs = append(deletableOwnedIDs, resourceID)
+				}
+			}
+			ownedIDs = deletableOwnedIDs
+		}
+	}
+	if message := OccupiedMessage(usages); message != "" {
+		return kernel.BadAuthRequest(message)
+	}
+
+	if s.cloud != nil {
+		if err := s.repo.DeleteAssetsAndResources(userID, assetID, twinAssetIDs, nil, nil, expected); err != nil {
+			if errors.Is(err, repository.ErrAssetExpectedStatusMismatch) {
+				return TrashStatusConflict()
+			}
+			return fmt.Errorf("素材记录删除失败，请重试：%w", err)
+		}
+		if len(ownedIDs) > 0 {
+			if delErr := s.cloud.DeleteResourcesInSpace(s.effectiveContext(), userID, ownedIDs); delErr != nil {
+				return fmt.Errorf("云端素材索引删除失败，请重试：%w", delErr)
+			}
+		}
+		return nil
+	}
+	deletableIDSet := make(map[string]struct{}, len(ownedIDs))
+	for _, resourceID := range ownedIDs {
+		deletableIDSet[resourceID] = struct{}{}
+	}
+	physicalObjects := map[string]*model.Resource{}
+	for index := range resources {
+		resource := &resources[index]
+		if _, deletable := deletableIDSet[resource.ID]; !deletable {
+			continue
+		}
+		sharedCount, countErr := s.repo.ResourceStorageReferenceCount(resource, ownedIDs)
+		if countErr != nil {
+			return countErr
+		}
+		if sharedCount > 0 {
+			continue
+		}
+		physicalObjects[StorageIdentity(resource)] = resource
+	}
+	deletionJobs := DeletionJobs(userID, physicalObjects)
+	if err := s.repo.DeleteAssetsAndResources(userID, assetID, twinAssetIDs, ownedIDs, deletionJobs, expected); err != nil {
+		if errors.Is(err, repository.ErrCanvasHistoryResourceReferenced) || errors.Is(err, repository.ErrResourceCleanupStillReferenced) {
+			// A reference appeared after the snapshot. Keep every resource and
+			// remove only the asset record(s) in a fresh guarded transaction.
+			if retryErr := s.repo.DeleteAssetsAndResources(userID, assetID, twinAssetIDs, nil, nil, expected); retryErr == nil {
+				return nil
+			} else {
+				err = retryErr
+			}
+		}
+		if errors.Is(err, repository.ErrAssetExpectedStatusMismatch) {
+			return TrashStatusConflict()
+		}
+		return fmt.Errorf("素材记录删除失败，请重试：%w", err)
+	}
+	if len(deletionJobs) > 0 {
+		s.signalDeletionWorker()
+		s.runBackground(func() { s.DrainDeletionJobs(len(deletionJobs)) })
+	}
+	return nil
+}
+
+func (s *Service) DeleteStoredObject(userID string, resource *model.Resource) error {
+	if resource == nil {
+		return errors.New("资源记录为空")
+	}
+	if s == nil || s.repo == nil {
+		return ResourceMissing()
+	}
+	persisted, err := s.repo.ResourceForUser(userID, resource.ID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ResourceMissing()
+		}
+		return err
+	}
+	return s.deleteTrustedObject(userID, persisted)
+}
+
+func (s *Service) deleteOutboxObject(job *model.ResourceDeletionJob) error {
+	if job == nil || strings.TrimSpace(job.UserID) == "" || strings.TrimSpace(job.ObjectKey) == "" {
+		return errors.New("资源记录为空")
+	}
+	return s.deleteTrustedObject(job.UserID, &model.Resource{
+		ID: job.ResourceID, UserID: job.UserID, Provider: job.Provider,
+		Endpoint: job.Endpoint, Bucket: job.Bucket, StorageSettingID: job.StorageSettingID,
+		ObjectKey: job.ObjectKey,
+	})
+}
+
+func (s *Service) deleteTrustedObject(userID string, resource *model.Resource) error {
+	if resource == nil {
+		return errors.New("资源记录为空")
+	}
+	if strings.TrimSpace(userID) == "" || (resource.UserID != "" && resource.UserID != userID) {
+		return ResourceMissing()
+	}
+	if strings.TrimSpace(resource.ObjectKey) == "" {
+		return fmt.Errorf("资源 %s 的存储路径为空", resource.ID)
+	}
+	if s == nil || s.repo == nil {
+		return ResourceMissing()
+	}
+	protected, err := s.repo.CanvasHistoryReferencesObject(resource)
+	if err != nil {
+		return err
+	}
+	if protected {
+		return errors.New("资源仍被画布历史版本引用")
+	}
+	provider := strings.ToLower(strings.TrimSpace(resource.Provider))
+	if s.localStorage && provider != "" && provider != "local" {
+		return nil
+	}
+	switch provider {
+	case "", "local":
+		if err := s.DeleteLocalObject(resource.ObjectKey); err != nil {
+			return err
+		}
+		s.RemovePreviewCache(userID, resource.ID)
+		s.RemovePlaybackCache(resource.ID)
+		return nil
+	default:
+		return nil
+	}
+}
+
+// RemovePlaybackCache removes the derived H.264 playback transcode (playback/<id>.mp4)
+// associated with a deleted resource, jailed strictly inside <dataDir>/playback.
+func (s *Service) RemovePlaybackCache(resourceID string) {
+	if s == nil || strings.TrimSpace(s.dataDir) == "" || strings.TrimSpace(resourceID) == "" {
+		return
+	}
+	clean, err := localizedObjectKey(strings.TrimSpace(resourceID) + ".mp4")
+	if err != nil || strings.ContainsRune(clean, filepath.Separator) {
+		return
+	}
+	playbackRoot := filepath.Join(s.dataDir, "playback")
+	target := filepath.Join(playbackRoot, clean)
+	info, statErr := os.Lstat(target)
+	if statErr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(playbackRoot)
+	if err != nil {
+		return
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return
+	}
+	_ = os.Remove(resolvedTarget)
+}
+
+func (s *Service) DeleteLocalObject(objectKey string) error {
+	if s == nil || s.blobs == nil {
+		return errors.New("local resource store is not initialized")
+	}
+	if err := s.blobs.Delete(objectKey); err != nil {
+		return fmt.Errorf("删除本地资源文件失败：%w", err)
+	}
+	return nil
+}

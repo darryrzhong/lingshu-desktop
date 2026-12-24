@@ -1,0 +1,504 @@
+---
+title: 自定义协议插件实战手册（JSON 与 JS）
+description: 按场景直接套用：同步、异步轮询、两段下载、二进制媒体、SSE 流式组图、9 种专有媒体工具，以及 JS 多步工作流与一键配渠道。
+---
+
+# 自定义协议插件实战手册（JSON 与 JS）
+
+当你接入的第三方 API 不属于内置的 47+ 协议，也未兼容 [`managed-media-v1`](./third-party-api.mdx#自建模型服务兼容-managed-media-v1-规范) 时，写一份**协议插件**是最干净的做法。
+
+> **选型原则**：能用纯 JSON 表达的接口（占 90% 以上 REST API）一律推荐写 JSON 声明式协议：BeefTV 宿主直接发请求、不启动额外进程，且可通过 `beeftv plugin try` 离线验证每一个请求字段。只有需要多步串联、动态改写工作流图或自定义拉取模型列表时，再升级为 JS Provider。
+
+## 宿主替你做什么 vs 你只需要写什么
+
+| 能力 | 负责方 | 说明 |
+| --- | --- | --- |
+| 密钥加密保存、脱敏日志、SSRF 拦截 | **BeefTV 宿主** | 插件永远不需要自己落盘保存密钥，也不会绕过出站安全策略 |
+| 任务落库、幂等防重、应用重启后恢复轮询 | **BeefTV 宿主** | 只要返回 `taskId`，关闭桌面端重启后仍能继续查进度取回结果 |
+| 参考图/视频/音频自动读取与预上传 | **BeefTV 宿主** | 声明 `mediaTransport` 与 `mediaUpload` 即可自动完成本地文件转 URL |
+| 结果自动下载、格式校验与落盘入库 | **BeefTV 宿主** | 返回 `url`、`dataUrl` 或二进制响应体即可自动归档为画布资源 |
+| 请求体字段映射、鉴权方式与响应提取 | **你的插件** | 只需告诉 BeefTV “发去哪、怎么鉴权、怎么读状态和结果” |
+
+---
+
+## 3 分钟跑通第一个 JSON 协议插件
+
+### 1. 用脚手架生成插件目录（或手建 `package.json`）
+
+```bash
+beeftv plugin init my-image --template provider
+```
+
+也可以直接新建 `beeftv-plugin-my-image/package.json`（无需构建或打包）：
+
+```json
+{
+  "name": "beeftv-plugin-my-image",
+  "version": "0.1.0",
+  "description": "接入我的自定义生图 API",
+  "type": "module",
+  "keywords": ["beeftv-plugin"],
+  "beeftv": {
+    "name": "我的生图服务",
+    "contributes": {
+      "providers": [
+        {
+          "id": "my-image",
+          "label": "我的生图服务",
+          "capabilities": ["image"],
+          "scopes": ["user.custom-channel", "canvas", "creation", "agent"],
+          "baseUrl": "https://api.example.com",
+          "auth": { "type": "bearer", "field": "apiKey" },
+          "create": {
+            "method": "POST",
+            "path": "/v1/images",
+            "contentType": "application/json",
+            "body": {
+              "model": { "$ref": "request.model" },
+              "prompt": { "$ref": "request.prompt" },
+              "ratio": { "$omitEmpty": { "$ref": "request.aspectRatio" } }
+            }
+          },
+          "response": {
+            "status": "succeeded",
+            "images": { "$ref": "response.data" },
+            "errorPaths": ["error.code"],
+            "messagePaths": ["error.message"]
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+### 2. 离线校验并预览真实 HTTP 请求（不发网络请求、无需 Key）
+
+```bash
+beeftv plugin validate ./beeftv-plugin-my-image
+beeftv plugin try ./beeftv-plugin-my-image \
+  --model my-model-v1 \
+  --prompt "电影级暖光人像" \
+  --base-url https://api.example.com
+```
+
+### 3. 本地热装并绑定模型
+
+1. 打开 BeefTV **「扩展中心 → 我的 → 插件 → 安装 → 本地插件目录」** 安装目录（修改代码后点「重新加载」即时生效）。
+2. 前往 **「设置 → 模型与渠道 → 添加模型服务 → 第三方模型服务」** 填写地址和 Key，添加模型并在「配置使用」中选定该接口格式。
+
+---
+
+## 用 JSON 声明式协议接入：6 大高频配方
+
+所有配方均可直接写在 `beeftv.contributes.providers[]` 里；独立 `.beeftv-plugin` 压缩包的 `manifest.json` 请写 `"apiVersion": "beeftv.plugin/v3"`。
+
+### 配方 1：同步 JSON 与 Multipart 表单上传（生图 / 图生图）
+
+**同步 JSON 生图：**
+
+```json
+{
+  "id": "sync-image-demo",
+  "label": "同步生图示例",
+  "capabilities": ["image"],
+  "scopes": ["user.custom-channel", "canvas", "creation", "agent"],
+  "auth": { "type": "bearer", "field": "apiKey" },
+  "create": {
+    "method": "POST",
+    "path": "/v1/generate",
+    "contentType": "application/json",
+    "body": {
+      "model": { "$ref": "request.model" },
+      "prompt": { "$ref": "request.prompt" },
+      "aspect_ratio": { "$omitEmpty": { "$ref": "request.aspectRatio" } },
+      "count": { "$omitEmpty": { "$ref": "request.output.count" } },
+      "reference_images": {
+        "$omitEmpty": {
+          "$map": {
+            "from": { "$ref": "request.images" },
+            "as": "media",
+            "in": { "$ref": "media.value" }
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "status": "succeeded",
+    "images": { "$ref": "response.images" },
+    "detectImageMime": true,
+    "errorPaths": ["error.code"],
+    "messagePaths": ["error.message"]
+  }
+}
+```
+
+**Multipart 表单图生图（`fields` + `files`）：**
+
+```json
+{
+  "id": "multipart-edit-demo",
+  "label": "表单编辑示例",
+  "capabilities": ["image"],
+  "scopes": ["user.custom-channel", "canvas", "creation", "agent"],
+  "auth": { "type": "bearer", "field": "apiKey" },
+  "create": {
+    "method": "POST",
+    "path": "/v1/images/edits",
+    "contentType": "multipart/form-data",
+    "fields": { "model": "{{model}}", "prompt": "{{prompt}}" },
+    "files": [
+      { "name": "image", "source": { "$first": { "$ref": "request.images" } }, "filename": "source.png" }
+    ]
+  },
+  "response": {
+    "status": "succeeded",
+    "images": { "$ref": "response.data" },
+    "errorPaths": ["error.code"],
+    "messagePaths": ["error.message"]
+  }
+}
+```
+
+### 配方 2：异步任务 + 首尾帧精确映射（`media.role`）+ 两段结果下载 + 取消
+
+> 清单中预留了 `cancel` 段落（当前版本上游取消仅在内置部分协议触发，声明式 `cancel` 由宿主保留解析校验以便后续平滑启用）。
+
+```json
+{
+  "id": "async-video-demo",
+  "label": "异步视频示例",
+  "capabilities": ["video"],
+  "scopes": ["user.custom-channel", "canvas", "creation", "agent"],
+  "auth": { "type": "bearer", "field": "apiKey" },
+  "create": {
+    "method": "POST",
+    "path": "/v1/videos",
+    "contentType": "application/json",
+    "body": {
+      "model": { "$ref": "request.model" },
+      "prompt": { "$ref": "request.prompt" },
+      "duration": { "$omitEmpty": { "$ref": "request.duration" } },
+      "resolution": { "$omitEmpty": { "$ref": "request.resolution" } },
+      "first_frame": {
+        "$omitEmpty": {
+          "$first": {
+            "$map": {
+              "from": {
+                "$filter": {
+                  "from": { "$sortByOrder": { "$ref": "request.images" } },
+                  "as": "media",
+                  "where": { "$eq": [{ "$ref": "media.role" }, "first_frame"] }
+                }
+              },
+              "as": "media",
+              "in": { "$ref": "media.value" }
+            }
+          }
+        }
+      },
+      "last_frame": {
+        "$omitEmpty": {
+          "$first": {
+            "$map": {
+              "from": {
+                "$filter": {
+                  "from": { "$sortByOrder": { "$ref": "request.images" } },
+                  "as": "media",
+                  "where": { "$eq": [{ "$ref": "media.role" }, "last_frame"] }
+                }
+              },
+              "as": "media",
+              "in": { "$ref": "media.value" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "poll": { "method": "GET", "path": "/v1/videos/{{taskId}}" },
+  "result": { "method": "GET", "path": "/v1/videos/{{taskId}}/content" },
+  "cancel": { "method": "POST", "path": "/v1/videos/{{taskId}}/cancel" },
+  "response": {
+    "taskId": { "$coalesce": [{ "$ref": "response.id" }, { "$ref": "response.task_id" }] },
+    "status": { "$ref": "response.status" },
+    "message": { "$coalesce": [{ "$ref": "response.error.message" }, { "$ref": "response.message" }] },
+    "videos": { "$ref": "response.video_url" },
+    "resultEphemeral": true
+  }
+}
+```
+
+> **提示**：BeefTV 会静态分析 `create` 与 `variables` 模板实际消费了哪些输入字段。未消费尾帧、参考视频、参考音频或重绘蒙版时，客户端会自动收敛能力并在提交前拦截，避免参数被静默丢弃。
+>
+> **异步 `create` 与产物格式**：若 `create` 只返回 `taskId` 未返回 `status`，宿主会自动进入异步轮询；`response.images` / `videos` / `audios` 均支持单字符串、`string[]` 或对象数组（自动识别 `url`/`image_url`/`video_url`/`audio_url`、`b64_json`/`base64`/`dataUrl`、`mime`/`mimeType` 与 `metadata.stem_type`）。
+
+**内置状态词表（大小写不限）**：
+
+| BeefTV 归一化状态 | 识别的上游状态文本 |
+| --- | --- |
+| 排队中（`pending`） | `queued`、`pending`、`created`、`submitted`、`in_queue`、`preparing`、`queueing` |
+| 运行中（`processing`） | `running`、`processing`、`in_progress`、`executing` |
+| 成功（`succeeded`） | `succeeded`、`success`、`completed`、`complete`、`done`、`finish`、`finished` |
+| 失败（`failed`） | `failed`、`fail`、`failure`、`error`、`expired` |
+| 已取消（`cancelled`） | `cancelled`、`canceled`、`aborted` |
+
+### 配方 3：同步二进制音频 & 图片 SSE 流式组图
+
+**同步二进制音频（`binaryPayload: true`）：**
+
+```json
+{
+  "id": "custom-tts-binary",
+  "label": "自定义二进制语音合成",
+  "capabilities": ["audio"],
+  "scopes": ["user.custom-channel", "canvas", "creation", "agent"],
+  "auth": { "type": "bearer", "field": "apiKey" },
+  "create": {
+    "method": "POST",
+    "path": "/v1/audio/speech",
+    "contentType": "application/json",
+    "body": {
+      "model": { "$ref": "request.model" },
+      "input": { "$ref": "request.prompt" },
+      "voice": { "$omitEmpty": { "$ref": "request.extra.audioVoice" } },
+      "response_format": { "$coalesce": [{ "$ref": "request.output.format" }, "mp3"] }
+    }
+  },
+  "response": {
+    "binaryPayload": true,
+    "resultKind": "audio"
+  }
+}
+```
+
+**图片 SSE 流式组图（`response.stream`）：**
+
+```json
+{
+  "response": {
+    "detectImageMime": true,
+    "stream": {
+      "typePath": "type",
+      "itemEvents": ["image_generation.partial_succeeded", "image.completed"],
+      "errorEvents": ["image_generation.partial_failed", "error"],
+      "indexPath": "image_index",
+      "images": { "$coalesce": [{ "$ref": "response.url" }, { "$ref": "response.b64_json" }] },
+      "usage": { "$ref": "response.usage" },
+      "messagePaths": ["error.message", "message"]
+    }
+  }
+}
+```
+
+### 配方 4：接入 9 种专有媒体工具（`operations`）
+
+| `operations` 值 | 允许的 `capabilities` | 出现在画布哪里 | 宿主自动注入的 `request.extra.*` 参数 |
+| --- | --- | --- | --- |
+| `upscale` | `image`、`video` | AI 超分节点（图片/视频模型下拉） | `upscaleFactor`、`targetShortEdge`、`outputFormat` |
+| `subtitle_erase` | `video` | 视频智能擦除 → 去字幕 | `eraseType`、`eraseMethod`、`subtitleModel`、`region`、`ocrExtract`、`subtitleLang`、`subtitleFormat`、`translate`、`translateDstLang` |
+| `watermark_erase` | `video` | 视频智能擦除 → 去水印 | `eraseType`、`eraseMethod`、`watermarkModel`、`region` |
+| `privacy_protect` | `video` | 视频智能擦除 → 隐私打码 | `eraseType`、`privacyModel`、`privacyTargets` |
+| `stem_separation` | `audio` | 音频/视频 → 声音分离 | `audioFormat`、`audioSampleRate`（支持多轨 `metadata.stem_type`） |
+| `video_dubbing` | `audio` | 视频 → 视频配音 | `audioFormat`、`audioSampleRate`、`audioVoice` |
+| `video_translation` | `video` | 视频 → 视频翻译 | `targetLanguage`、`dialogueEnhancement`、`glossaries`、`subtitleText` |
+| `depth_capture` | `video` | 视频 → 深度动作捕捉 | 输入 `request.videos[0]`，输出深度视频 |
+| `transcription` | `audio` | 时间线自动字幕 / 字幕弹窗 | 走标准 OpenAI `/v1/audio/transcriptions` Multipart 转写 |
+
+**AI 超分协议示例：**
+
+```json
+{
+  "id": "custom-image-upscaler",
+  "label": "自定义 AI 超分接口",
+  "capabilities": ["image"],
+  "scopes": ["user.custom-channel", "canvas"],
+  "operations": ["upscale"],
+  "auth": { "type": "bearer", "field": "apiKey" },
+  "create": {
+    "method": "POST",
+    "path": "/v1/upscale",
+    "contentType": "application/json",
+    "body": {
+      "model": { "$ref": "request.model" },
+      "operation": { "$ref": "request.operation" },
+      "scale": { "$ref": "request.extra.upscaleFactor" },
+      "format": { "$omitEmpty": { "$ref": "request.extra.outputFormat" } },
+      "image": { "$first": { "$map": { "from": { "$ref": "request.images" }, "as": "media", "in": { "$ref": "media.value" } } } }
+    }
+  },
+  "response": { "status": "succeeded", "images": { "$ref": "response.images" } }
+}
+```
+
+**视频智能擦除协议示例：**
+
+```json
+{
+  "id": "custom-video-erase",
+  "label": "自定义视频智能擦除",
+  "capabilities": ["video"],
+  "scopes": ["user.custom-channel", "canvas"],
+  "operations": ["subtitle_erase", "watermark_erase", "privacy_protect"],
+  "auth": { "type": "bearer", "field": "apiKey" },
+  "create": {
+    "method": "POST",
+    "path": "/v1/video/erase",
+    "contentType": "application/json",
+    "body": {
+      "model": { "$ref": "request.model" },
+      "operation": { "$ref": "request.operation" },
+      "video": { "$first": { "$map": { "from": { "$ref": "request.videos" }, "as": "media", "in": { "$ref": "media.value" } } } },
+      "erase_type": { "$omitEmpty": { "$ref": "request.extra.eraseType" } },
+      "erase_method": { "$omitEmpty": { "$ref": "request.extra.eraseMethod" } },
+      "region": { "$omitEmpty": { "$ref": "request.extra.region" } },
+      "privacy_model": { "$omitEmpty": { "$ref": "request.extra.privacyModel" } },
+      "privacy_targets": { "$omitEmpty": { "$ref": "request.extra.privacyTargets" } }
+    }
+  },
+  "poll": { "method": "GET", "path": "/v1/video/erase/{{taskId}}" },
+  "response": {
+    "taskId": { "$ref": "response.task_id" },
+    "status": { "$ref": "response.status" },
+    "videos": { "$ref": "response.video_url" }
+  }
+}
+```
+
+### 配方 5：本地素材自动预上传（`mediaUpload`）
+
+```json
+{
+  "requiresPublicMediaUrls": true,
+  "mediaTransport": { "image": "url", "video": "url", "audio": "url" },
+  "mediaUpload": {
+    "path": "/v1/files/upload",
+    "field": "file",
+    "maxBytes": 20971520,
+    "urlPaths": ["data.url", "url"],
+    "errorPaths": ["code", "error.code"],
+    "successCodes": [0, 200, "0", "200", "success"],
+    "messagePaths": ["message", "error.message"]
+  }
+}
+```
+
+- 地址字段二选一：推荐使用相对路径 `"path"`（自动跟随当前渠道 `baseUrl`）；若上传域名独立，可改用完整 HTTPS `"url"`（须与渠道 `baseUrl` 同主域）。若省略 `mediaUpload`，宿主默认对图片发送内联 `data:` 或已配置对象存储 URL，大视频需配置 `mediaUpload` 或外部对象存储。
+- 如上游接受自有资产协议（例如 `asset://...`），可加 `"passthroughMediaSchemes": ["asset"]` 原样透传。
+
+### 配方 6：变量、提交前校验与按模型差异参数（`workflows`）
+
+- `variables`：按顺序计算并通过 `{ "$ref": "vars.<name>" }` 复用。
+- `validations`：发请求前运行 `assert`，不成立时拦截提交并显示 `message`。
+- `contributes.workflows`：按模型 ID 声明参数枚举或整数区间（`min` / `max`）与默认值（`workflow.values.*` / `workflow.defaults.*`）。
+
+---
+
+## 用 JS Provider 插件接入
+
+当接口需要多步编排、改写 ComfyUI 节点图或动态拉取模型列表时，在 provider 中写 `"module": "./provider.mjs"`：
+
+```js
+export async function submit(request, ctx) {
+  const res = await fetch(`${ctx.config.baseUrl}/tasks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ctx.config.apiKey}` },
+    body: JSON.stringify({ model: request.model, prompt: request.prompt, operation: request.operation, images: request.images, extra: request.extra }),
+    signal: ctx.signal,
+  });
+  if (!res.ok) return { status: "failed", message: `服务拒绝了任务（HTTP ${res.status}）` };
+  return { taskId: (await res.json()).id, status: "processing" };
+}
+
+export async function query(taskId, request, ctx) {
+  const res = await fetch(`${ctx.config.baseUrl}/tasks/${taskId}`, {
+    headers: { Authorization: `Bearer ${ctx.config.apiKey}` },
+    signal: ctx.signal,
+  });
+  if (!res.ok) throw new Error(`查询失败（HTTP ${res.status}）`);
+  const task = await res.json();
+  if (task.state === "done") return { taskId, status: "succeeded", result: { images: [{ url: task.imageUrl }] } };
+  if (task.state === "error") return { taskId, status: "failed", message: task.reason };
+  return { taskId, status: "processing" };
+}
+
+export async function models(ctx) {
+  const res = await fetch(`${ctx.config.baseUrl}/apps`, { signal: ctx.signal });
+  if (!res.ok) throw new Error(`读取模型列表失败（HTTP ${res.status}）`);
+  return (await res.json()).map((app) => ({ id: app.id, displayName: app.name, capability: app.kind || "image" }));
+}
+```
+
+### `request` 与 `ctx` 关键字段
+
+| 参数 | 字段 | 说明 |
+| --- | --- | --- |
+| `request` | `capability`、`model`、`prompt`、`instructions`、`operation` | 能力、模型、提示词与专有操作名 |
+| `request` | `images` / `videos` / `audios` | 参考素材数组，每项含 `value`、`role`、`mimeType`、`name`、`order` |
+| `request` | `aspectRatio`、`resolution`、`duration`、`output`、`extra`、`providerOptions` | 生成规格、工具扩展参数与协议命名空间参数 |
+| `ctx` | `ctx.config`、`ctx.signal`、`ctx.log(msg)` | 渠道配置、取消信号（务必传给 `fetch`，5 秒内响应）与日志 |
+
+> **稳定性铁律**：`submit` 确定失败时返回 `{ status: "failed", message }`（不要 `throw`，否则会标为提交结果不明并阻止自动重试）；`query` 临时网络波动可以 `throw`（连续 3 次才算失败）；结果 URL 与 `baseUrl` 同源时下载自动附带渠道密钥，跨源不带。
+
+---
+
+## 模型服务商一键配渠道（`host.channels.upsert`）
+
+完整范例见 `plugin-packages/beeftv-plugin-ysdui/`：在 `beeftv.permissions` 中声明 `"settings.write"`、`"generation.run"`、`"media.read"`、`"ui.slot"`，在 `app.settings` 面板中调用 `host.channels.upsert` 一键同步渠道、模型列表与 `modelProfiles`（只能写入归属当前插件命名空间的渠道 ID，无法覆盖官方或其他插件渠道）。
+
+---
+
+## 速查附录
+
+<details>
+<summary><strong>全部 11 种内置鉴权驱动（auth.type）</strong></summary>
+
+| `auth.type` | 实际请求行为 | 常用可选字段 |
+| --- | --- | --- |
+| `bearer` | `Authorization: Bearer <key>` | `header`、`prefix` |
+| `header` / `api-key` | 写入指定请求头 | `header`（必填）、`prefix` |
+| `query` | 写入 URL 查询参数 | `query`、`prefix` |
+| `basic` | HTTP Basic 认证 | `username`（或 `field`）、`secretField` |
+| `none` | 不带密钥 | — |
+| `anthropic` | `x-api-key: <key>` + 默认 `anthropic-version: 2023-06-01` | `header` |
+| `google-api-key` / `gemini` | `x-goog-api-key: <key>` | `header` |
+| `volcengine-v4` | 火山引擎 V4 AK/SK 签名 | `service`（必填）、`region`、`secretField` |
+| `aws-sigv4` | AWS Signature V4 签名 | `service`、`region`、`secretField` |
+| `tc3` | 腾讯云 TC3-HMAC-SHA256 签名 | `service`、`region`、`secretField` |
+| `jwt-hs256` / `kling-jwt` | 按 AK/SK 签发 HS256 JWT Bearer（仅填单 Key 时直传 Bearer） | `secretField`、`header`、`prefix` |
+
+</details>
+
+<details>
+<summary><strong>JSON 表达式全部运算符速查表</strong></summary>
+
+可访问上下文：`request.*`、`workflow.*`、`vars.*`、`response.*`、`taskId`。
+
+| 类别 | 运算符 | 用法 |
+| --- | --- | --- |
+| 取值与空值 | `$ref` / `$literal` | `{ "$ref": "request.prompt" }`；`$literal` 原样返回 |
+| 回退与省略 | `$coalesce` / `$default` / `$omitEmpty` | `[a, b, c]` 取首个非空；`$omitEmpty` 为空省略该键 |
+| 分支条件 | `$if` / `$switch` | `{ "condition", "then", "else" }`；`$switch` 含 `cases[{when,then}]` 与 `default` |
+| 比较与逻辑 | `$eq` `$ne` `$gt` `$gte` `$lt` `$lte` `$in` `$and` `$or` `$not` | 二元 `[a, b]`，`$in` 传 `[值, 列表]`，`$not` 传单值 |
+| 数组变换 | `$map` / `$filter` / `$flatMap` / `$sortByOrder` | `{ "from", "as": "media", "in" }`（`$filter` 用 `where`） |
+| 数组索引 | `$first` / `$last` / `$len` / `$at` / `$concatArrays` / `$indexObject` | `$at: [arr, idx]`；`$indexObject` 展开为 `image0`、`image1` |
+| 对象与文本 | `$merge` / `$concat` / `$split` / `$lower` / `$upper` / `$trim` | 浅合并与字符串处理 |
+| 数值与转换 | `$add` `$multiply` `$divide` `$min` `$max` `$ceilStep` `$toString` `$toInt` `$toFloat` `$toBool` `$dataMime` `$dataPayload` | 算术与 DataURL 解析 |
+
+</details>
+
+<details>
+<summary><strong>Provider 顶层字段、请求块高级字段、独立 manifest.json 与分发方式对比</strong></summary>
+
+- **Provider 顶层字段**：`defaultPathPrefix`（Base URL 不带路径时默认补 `"/v1"`）、`legacyAliases`、`scopes`（`user.custom-channel` / `canvas` / `creation` / `agent`）。
+- **请求块高级字段（`create`/`poll`/`result`/`cancel`）**：`path`、`pathTemplate`、`originPath: true`（非 `/v1` 根路径必写，避免自动补 `/v1`）、`headers`、`query`。
+- **独立 `manifest.json`（`beeftv.plugin/v3`）**：顶层为 `{ "apiVersion": "beeftv.plugin/v3", "id": "custom-xxx", "name": "...", "version": "0.1.0", "contributes": { "providers": [{ "id": "custom-xxx-api", ... }] } }`。
+
+| 分发形态 | 适用场景 | 安装方式 |
+| --- | --- | --- |
+| **npm 插件包（推荐）** | 公开或团队分发，支持 JSON + JS Provider + 一键配渠道 UI | 插件中心本地目录热重载、npm 包名、`github:owner/repo`、`.tgz` |
+| **`.beeftv-plugin` 压缩包** | 纯 JSON 声明式协议（根目录放 `manifest.json`，`apiVersion: "beeftv.plugin/v3"`） | 内置协议构建产物或手动导入 |
+| **助手热装（`plugin.protocol.install`）** | 个人快速对接私有接口；**插件 `id` 与每个 `providers[].id` 均须以 `custom-` 开头** | 把 API 文档交给内置助手校验、试跑并确认热装 |
+
+</details>

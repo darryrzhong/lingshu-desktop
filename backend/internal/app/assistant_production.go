@@ -1,0 +1,404 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"gorm.io/gorm"
+	"infinite-canvas/backend/internal/assistantturns"
+	"infinite-canvas/backend/internal/canvas"
+	"infinite-canvas/backend/internal/model"
+	"infinite-canvas/backend/internal/operations"
+	localtask "infinite-canvas/backend/internal/task"
+)
+
+type AssistantProductionConfirmation struct {
+	CanvasID      string                                   `json:"canvasId"`
+	ProposalID    string                                   `json:"proposalId"`
+	Kind          string                                   `json:"kind"`
+	NodeIDs       []string                                 `json:"nodeIds"`
+	Targets       []operations.GenerationTarget            `json:"targets"`
+	ContinuePlan  bool                                     `json:"continuePlan,omitempty"`
+	Regenerate    bool                                     `json:"regenerate,omitempty"`
+	CreateMandate *operations.CreateProductionMandateInput `json:"createMandate,omitempty"`
+	Context       context.Context                          `json:"-"`
+}
+
+func (s *Service) ConfirmAssistantProduction(userID, turnID string, input AssistantProductionConfirmation) (any, error) {
+	return s.confirmAssistantProductionWithApprover(userID, turnID, input, "ui")
+}
+
+func (s *Service) confirmAssistantProductionWithApprover(userID, turnID string, input AssistantProductionConfirmation, approvedBy string) (any, error) {
+	ctx := input.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var result any
+	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		domain := s.BindDomain(tx).(*operationSession)
+		raw, err := domain.UserCanvasProject(userID, input.CanvasID)
+		if err != nil {
+			return err
+		}
+		var doc map[string]any
+		if err = json.Unmarshal(raw, &doc); err != nil {
+			return err
+		}
+		var source model.AssistantTurn
+		if err = tx.First(&source, "turn_id = ? AND user_id = ? AND canvas_id = ?", turnID, userID, input.CanvasID).Error; err != nil {
+			return err
+		}
+		expectedTargets, err := operations.ResolveProposalTargetsForConfirmInTx(tx, userID, input.CanvasID, turnID, input.ProposalID, input.Targets)
+		if err != nil {
+			return err
+		}
+		ids := input.NodeIDs
+		if len(expectedTargets) > 0 {
+			ids = make([]string, 0, len(expectedTargets))
+			for _, target := range expectedTargets {
+				ids = append(ids, target.NodeID)
+			}
+		}
+		current, err := operations.GenerationTargetsForUser(domain, userID, doc, ids, operations.ExternalAssetResolverForTurn(tx, userID, turnID))
+		if err != nil {
+			return err
+		}
+		if len(expectedTargets) > 0 && !operations.GenerationTargetsEqual(current, expectedTargets) {
+			return operations.Conflict("production_changed", "制作方案已变化，请重新确认", nil)
+		}
+		isMultiStage := len(input.Targets) > 0 || input.ContinuePlan || len(current) > len(input.NodeIDs)
+		if source.Undone || source.ContinuationInvalidated || (isMultiStage && source.DurableSessionID == "") {
+			return operations.PreconditionFailed("production_revoked", "这次制作授权已停止，请重新确认", nil)
+		}
+		shouldRegenerate, err := operations.ResolveProposalRegenerateInTx(tx, userID, input.ProposalID, input.Regenerate)
+		if err != nil {
+			return err
+		}
+		plan := operations.GenerationAuthorization{SourceTurnID: turnID, ProposalID: input.ProposalID, Targets: current, Regenerate: shouldRegenerate}
+		if err = operations.ValidateTurnOrderConflictInTx(tx, userID, input.CanvasID, turnID, plan); err != nil {
+			return err
+		}
+		batch, err := operations.SelectProductionBatchTargets(current, input.NodeIDs, input.Kind)
+		if err != nil {
+			return err
+		}
+		result, err = domain.admitProductionTargets(userID, input.CanvasID, plan, batch)
+		if err != nil {
+			return err
+		}
+		if input.CreateMandate != nil {
+			if err = operations.AttachMandateForProductionConfirmInTx(tx, domain, userID, input.CanvasID, source.DurableSessionID, input.ProposalID, approvedBy, input.CreateMandate, doc, batch, result); err != nil {
+				return err
+			}
+		}
+		var continuationID string
+		if isMultiStage {
+			turns := assistantturns.New(assistantturns.NewStore(domain.repo), assistantCanvasFactory{s}, s.assistantTurnDir())
+			continuation, err := turns.ArmContinuation(userID, assistantturns.ContinuationInput{CanvasID: input.CanvasID, SessionID: source.DurableSessionID, SourceTurnID: turnID, ProposalID: input.ProposalID, Kind: input.Kind, NodeIDs: input.NodeIDs, TeamID: s.beefTV.ActiveTeamIDContext(ctx)})
+			if err != nil {
+				return err
+			}
+			if err = turns.RegisterContinuationManifests(userID, continuation.ID, assistantturns.SingleNodeContinuationManifests(plan.ProposalID, operations.GenerationTargetNodeIDs(batch))); err != nil {
+				return err
+			}
+			continuationID = continuation.ID
+			result.(map[string]any)["continuationId"] = continuation.ID
+		}
+		return operations.MarkGenerationOrderSubmittedInTx(tx, domain, userID, input.CanvasID, turnID, input.ProposalID, input.Kind, input.NodeIDs, current, result, continuationID, approvedBy, shouldRegenerate)
+	})
+	return result, err
+}
+
+func (s *operationSession) RecordGenerationOrder(userID string, order operations.GenerationOrder) error {
+	return operations.UpsertGenerationOrderInTx(s.tx, userID, order)
+}
+
+func (s *operationSession) LookupGenerationOrder(userID, proposalID string) (*operations.GenerationOrder, error) {
+	return operations.LookupGenerationOrderInTx(s.tx, userID, proposalID)
+}
+
+func (s *Service) ListGenerationOrders(userID, canvasID string) ([]operations.GenerationOrder, error) {
+	return operations.ListGenerationOrdersInDB(s.repo.ReadDB(), userID, canvasID)
+}
+
+func (s *Service) ApproveGenerationOrder(userID, proposalID, approvedBy string) (any, error) {
+	return s.ApproveGenerationOrderContext(context.Background(), userID, proposalID, approvedBy)
+}
+
+func (s *Service) ApproveGenerationOrderContext(ctx context.Context, userID, proposalID, approvedBy string) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if approvedBy == "" {
+		approvedBy = "owner"
+	}
+	existing, err := operations.LookupOrderForApprovalInDB(s.repo.ReadDB(), userID, proposalID)
+	if err != nil {
+		return nil, err
+	}
+	if existing.Status == operations.GenerationOrderSubmitted {
+		return operations.SubmittedOrderResponse(existing), nil
+	}
+	if strings.TrimSpace(existing.SourceTurnID) != "" {
+		var targets []operations.GenerationTarget
+		if len(existing.ProductionNodeIDs) > 0 {
+			targets = existing.Targets
+		}
+		return s.confirmAssistantProductionWithApprover(userID, existing.SourceTurnID, AssistantProductionConfirmation{CanvasID: existing.CanvasID, ProposalID: existing.ProposalID, Kind: existing.Kind, NodeIDs: existing.NodeIDs, Targets: targets, ContinuePlan: len(existing.ProductionNodeIDs) > 0, Regenerate: existing.Regenerate, Context: ctx}, approvedBy)
+	}
+	var out any
+	return out, s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) (approveErr error) {
+		out, approveErr = operations.ApproveExternalGenerationOrderInTx(tx, s.BindDomain(tx), userID, proposalID, approvedBy)
+		return approveErr
+	})
+}
+
+func (s *operationSession) SubmitAuthorizedGeneration(userID, turnID, canvasID string, targets []operations.GenerationTarget) (any, error) {
+	return s.submitAuthorizedGeneration(userID, turnID, canvasID, targets, false)
+}
+
+func (s *operationSession) RegenerateAuthorizedGeneration(userID, turnID, canvasID string, targets []operations.GenerationTarget) (any, error) {
+	return s.submitAuthorizedGeneration(userID, turnID, canvasID, targets, true)
+}
+
+func (s *operationSession) submitAuthorizedGeneration(userID, turnID, canvasID string, targets []operations.GenerationTarget, releaseEnded bool) (any, error) {
+	var source model.AssistantTurn
+	if err := s.tx.First(&source, "turn_id = ? AND user_id = ? AND canvas_id = ?", turnID, userID, canvasID).Error; err != nil {
+		return nil, err
+	}
+	plan, err := operations.ResolveAuthorizedOrderForTurnInTx(s.tx, userID, canvasID, turnID)
+	if err != nil {
+		return nil, err
+	}
+	if plan == nil || plan.SourceTurnID == "" {
+		// Only the trusted confirmation endpoint can create a spend grant.
+		// A later model call cannot promote a recorded, unconfirmed proposal.
+		return nil, operations.PreconditionFailed("production_authorization_required", "请先在确认卡片中确认本次制作方案", nil)
+	}
+	if releaseEnded && !plan.Regenerate {
+		return nil, operations.PreconditionFailed("production_authorization_required", "该制作方案未授权原地重做，请重新提出原地重做方案并确认", nil)
+	}
+	var owner model.AssistantTurn
+	if err := s.tx.First(&owner, "turn_id = ? AND user_id = ? AND canvas_id = ?", plan.SourceTurnID, userID, canvasID).Error; err != nil {
+		return nil, err
+	}
+	if source.Undone || source.ContinuationInvalidated || owner.Undone || owner.ContinuationInvalidated || owner.DurableSessionID != source.DurableSessionID {
+		return nil, operations.PreconditionFailed("production_revoked", "本次制作授权已停止", nil)
+	}
+	approved := map[string]operations.GenerationTarget{}
+	for _, target := range plan.Targets {
+		approved[target.NodeID] = target
+	}
+	for _, target := range targets {
+		expected, ok := approved[target.NodeID]
+		if !ok || !operations.GenerationTargetEqual(expected, target) {
+			return nil, operations.PreconditionFailed("production_changed", "素材或参数超出已确认的制作方案，请重新确认", nil)
+		}
+	}
+	return s.admitProductionTargets(userID, canvasID, *plan, targets)
+}
+
+// releaseUnadmittedEndedTargets skips targets that already have an admitted
+// task under this exact plan so confirmation/regenerate retries stay idempotent
+// and never wipe this plan's own running or succeeded outputs.
+func (s *operationSession) releaseUnadmittedEndedTargets(userID, canvasID string, plan operations.GenerationAuthorization, targets []operations.GenerationTarget) error {
+	keys := operations.ProductionTaskKeys(plan, targets)
+	existingByOp, err := assistantturns.LoadTasksByClientOperationsInTx(s.tx, userID, "", keys)
+	if err != nil {
+		return err
+	}
+	pending := make([]operations.GenerationTarget, 0, len(targets))
+	for i, target := range targets {
+		if _, exists := existingByOp[keys[i]]; !exists {
+			pending = append(pending, target)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	return operations.ReleaseEndedGenerationNodes(s, s.tx, userID, canvasID, pending)
+}
+
+func (s *operationSession) admitProductionTargets(userID, canvasID string, plan operations.GenerationAuthorization, targets []operations.GenerationTarget) (any, error) {
+	if plan.Regenerate {
+		if err := s.releaseUnadmittedEndedTargets(userID, canvasID, plan, targets); err != nil {
+			return nil, err
+		}
+	}
+	raw, err := s.canvas.UserCanvasProject(userID, canvasID)
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]any
+	if err = json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	nodes := map[string]map[string]any{}
+	for _, v := range doc["nodes"].([]any) {
+		n, _ := v.(map[string]any)
+		nodes[fmt.Sprint(n["id"])] = n
+	}
+	policy, err := s.service.runtimePolicyWithRepo(s.repo)
+	if err != nil {
+		return nil, err
+	}
+	adapter := operationRenderDependencies{s: s, policy: policy}
+	deps := s.service.taskDependencies()
+	deps.Catalog = taskCatalogAdapter{s: s.service, readLocalConfig: s.readLocalModelConfig}
+	deps.Secrets = taskSecretsAdapter{s: s.service, readLocalConfig: s.readLocalModelConfig}
+	deps.Projects = adapter
+	deps.Policy = adapter
+	deps.Persist = adapter
+	deps.Present = operationRenderPresenter{}
+	deps.Logs = nil
+	deps.Activity = nil
+	domain := localtask.NewService(localtask.NewStore(s.repo), deps)
+	existingByOp, projBatch, err := assistantturns.LoadTasksAndProjectionBatchInTx(s.tx, userID, "", operations.ProductionTaskKeys(plan, targets))
+	if err != nil {
+		return nil, err
+	}
+	taskIDs := []string{}
+	nodeIDs := []string{}
+	changed := false
+	for _, target := range targets {
+		key := operations.ProductionTaskKey(plan, target.NodeID)
+		if existingTask, exists := existingByOp[key]; exists {
+			existing := &existingTask
+			// Validate the original admitted request against its hash before
+			// repairing a missing node receipt. Never re-resolve credentials or
+			// references merely to recover an already accepted task.
+			if err := operations.ValidateProductionTask(existing, canvasID, target); err != nil {
+				return nil, err
+			}
+			meta, _ := nodes[target.NodeID]["metadata"].(map[string]any)
+			if meta == nil {
+				meta = map[string]any{}
+				nodes[target.NodeID]["metadata"] = meta
+			}
+			// Preserve successful material bindings. Missing receipts use the
+			// normal delivery recovery path with the same task identity.
+			id, _ := meta["taskId"].(string)
+			id = strings.TrimSpace(id)
+			opID, _ := meta["taskClientOperationId"].(string)
+			opID = strings.TrimSpace(opID)
+			storage, _ := meta["storageKey"].(string)
+			content, _ := meta["content"].(string)
+			if (id != "" && id != existing.ID) || (id == "" && ((opID != "" && opID != key) || meta["generationSubmissionState"] == "submitting" || strings.TrimSpace(storage) != "" || strings.TrimSpace(content) != "")) {
+				return nil, operations.Conflict("production_node_changed", "素材节点已使用其他任务，请先检查当前结果", nil)
+			}
+			proj, _, _, err := projBatch.Project(existingTask)
+			if err != nil {
+				return nil, err
+			}
+			for field, value := range map[string]any{"taskId": existing.ID, "taskStatus": string(existing.Status), "taskClientOperationId": key, "generationSubmissionState": "accepted"} {
+				if meta[field] != value {
+					meta[field] = value
+					changed = true
+				}
+			}
+			if existing.Status == model.TaskStatusCancelled || (existing.Status == model.TaskStatusFailed && proj.Outcome.Phase == "failed") {
+				changed = canvas.ApplyTaskFailureMetadata(meta, canvas.TaskFailure{TaskID: existing.ID, TaskStatus: string(existing.Status), Message: existing.Error, Outcome: proj.Outcome}) || changed
+			} else if storage, _ := meta["storageKey"].(string); storage == "" && meta["status"] != "loading" {
+				meta["status"] = "loading"
+				changed = true
+			}
+			taskIDs = append(taskIDs, existing.ID)
+			nodeIDs = append(nodeIDs, target.NodeID)
+			continue
+		}
+		meta, _ := nodes[target.NodeID]["metadata"].(map[string]any)
+		if meta == nil {
+			meta = map[string]any{}
+			nodes[target.NodeID]["metadata"] = meta
+		}
+		if meta["status"] == "loading" || meta["taskStatus"] == "queued" || meta["taskStatus"] == "running" || meta["generationSubmissionState"] == "submitting" {
+			return nil, operations.Conflict("production_node_changed", "素材节点已使用其他任务，请先检查当前结果", nil)
+		}
+		input, err := s.productionTaskInput(userID, canvasID, target, nodes)
+		if err != nil {
+			return nil, err
+		}
+		input["metadata"].(map[string]any)["clientOperationId"] = key
+		input["metadata"].(map[string]any)["assistantProductionTargetHash"] = operations.ProductionTargetHash(target)
+		task, err := domain.CreateTask(userID, localtask.CreateRequest{ProjectID: canvasID, Type: "canvas_" + target.Kind, Prompt: target.Prompt, Input: input, Context: s.ctx()})
+		if err != nil {
+			return nil, err
+		}
+		canvas.ClearGenerationAttemptMetadata(meta)
+		meta["taskId"], meta["taskStatus"], meta["status"], meta["taskClientOperationId"], meta["generationSubmissionState"] = task.ID, string(task.Status), "loading", key, "accepted"
+		operations.ApplySubmittedTargetMetadata(meta, target)
+		changed = true
+		taskIDs = append(taskIDs, task.ID)
+		nodeIDs = append(nodeIDs, target.NodeID)
+	}
+	revision := assistantDocRevision(doc)
+	if changed {
+		encoded, _ := json.Marshal(doc)
+		summary, _, err := s.canvas.CommitUserCanvasDocument(userID, canvasID, revision, encoded)
+		if err != nil {
+			return nil, err
+		}
+		revision = summary.Revision
+	}
+	return map[string]any{"canvasId": canvasID, "taskIds": taskIDs, "nodeIds": nodeIDs, "status": "submitted", "revision": revision, "authorized": true}, nil
+}
+
+func (s *operationSession) productionTaskInput(userID, canvasID string, target operations.GenerationTarget, nodes map[string]map[string]any) (map[string]any, error) {
+	body, err := s.readLocalModelConfigContext(s.ctx(), userID)
+	if err != nil {
+		return nil, err
+	}
+	config, err := operations.BuildGenerationTargetConfig(body, target)
+	if err != nil {
+		return nil, err
+	}
+	input := map[string]any{"mode": target.Kind, "prompt": target.Prompt, "config": config, "metadata": map[string]any{"nodeId": target.NodeID, "sourceNodeId": target.NodeID, "outputNodeIds": []string{target.NodeID}, "source": "assistant-production"}}
+	for key, value := range target.Metadata {
+		input["metadata"].(map[string]any)[key] = value
+	}
+	operations.ApplyProductionMaskRegionMetadata(input, config, target)
+	for _, key := range []string{"videoStartFrameNodeId", "videoEndFrameNodeId", "videoMiddleFrameNodeId"} {
+		if value := target.Parameters[key]; value != "" {
+			input["metadata"].(map[string]any)[key] = value
+		}
+	}
+	lookupResource := s.repo.Resource
+	if resSvc := s.service.resourceDomain(); resSvc != nil && resSvc.HasCloudStore() {
+		lookupResource = func(id string) (*model.Resource, error) {
+			return resSvc.WithContext(s.ctx()).Resource(userID, id)
+		}
+	}
+	return input, operations.AppendProductionReferenceMedia(canvasID, input, userID, target, nodes, lookupResource, s)
+}
+
+
+type operationRenderDependencies struct {
+	s      *operationSession
+	policy RuntimePolicySetting
+}
+
+func (a operationRenderDependencies) ActiveTaskLimit() (int, error) {
+	return a.policy.Task.ActiveTaskLimit, nil
+}
+func (a operationRenderDependencies) EnsureActive(userID, scopeID string) error {
+	if a.s.tx == nil {
+		return operations.PreconditionFailed("render_transaction_required", "本地渲染需要业务事务", nil)
+	}
+	return a.s.repo.RequireTaskScopeActive(userID, scopeID)
+}
+func (a operationRenderDependencies) CreateAdmitted(task *model.Task, limit int) error {
+	policy := a.policy
+	policy.Task.ActiveTaskLimit = limit
+	return createTaskWithStorageQuotaRepository(a.s.repo, task, policy)
+}
+
+type operationRenderPresenter struct{}
+
+func (operationRenderPresenter) Task(task model.Task) *model.Task { return &task }
+func (operationRenderPresenter) Summaries(tasks []model.Task) []localtask.Summary {
+	return taskSummariesForOutput(tasks)
+}
+func (operationRenderPresenter) Logs(logs []model.TaskLog) []model.TaskLog { return logs }
+

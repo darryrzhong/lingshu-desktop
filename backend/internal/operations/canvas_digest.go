@@ -1,0 +1,520 @@
+package operations
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+const digestPromptPreviewRunes = 120
+
+func registerCanvasDigestOp(r *Registry) {
+	r.Register(Op{
+		AssistantCanvas: true,
+		ReadOnly:        true,
+		ID:              "canvas.digest",
+		Category:        "canvas",
+		Summary:         "获取画布轻量摘要（节点清单、状态、连线关系、分镜行数与时间线概况），省去整图 JSON 读取开销",
+		Scope:           ScopeCanvas,
+		Params: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` +
+			`"canvasId":{"type":"string","description":"目标画布 ID"}` +
+			`},"required":["canvasId"]}`),
+		Handler: opCanvasDigest,
+	})
+}
+
+func opCanvasDigest(ctx *Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		CanvasID string `json:"canvasId"`
+	}
+	if err := decodeParams(raw, &args); err != nil {
+		return nil, err
+	}
+	canvasID := strings.TrimSpace(args.CanvasID)
+	if canvasID == "" {
+		return nil, InvalidArg("invalid_params", "canvasId 必填")
+	}
+	docRaw, err := ctx.Domain.UserCanvasProject(ctx.UserID, canvasID)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(docRaw, &doc); err != nil {
+		return nil, AsError(err)
+	}
+
+	incoming := map[string][]string{}
+	outgoing := map[string][]string{}
+	edges, _ := doc["connections"].([]any)
+	for _, rawEdge := range edges {
+		edge, ok := rawEdge.(map[string]any)
+		if !ok {
+			continue
+		}
+		from, _ := edge["fromNodeId"].(string)
+		to, _ := edge["toNodeId"].(string)
+		if from == "" || to == "" {
+			continue
+		}
+		outgoing[from] = append(outgoing[from], to)
+		incoming[to] = append(incoming[to], from)
+	}
+
+	rawNodes := canvasNodes(doc)
+	var drawingResourceByID map[string]string
+	for _, rawNode := range rawNodes {
+		if node, ok := rawNode.(map[string]any); ok && digestString(node, "type") == "drawing" {
+			if reader, ok := ctx.Domain.(CanvasDrawingReader); ok && reader != nil {
+				if docs, err := reader.UserCanvasDrawings(ctx.UserID, canvasID); err == nil {
+					drawingResourceByID = make(map[string]string, len(docs))
+					for _, d := range docs {
+						if primary, _ := drawingDocumentResourceIDs(d); primary != "" {
+							drawingResourceByID[strings.TrimSpace(d.DrawingID)] = primary
+						}
+					}
+				}
+			}
+			break
+		}
+	}
+	countsByType := map[string]int{}
+	nodes := make([]map[string]any, 0, len(rawNodes))
+	for _, rawNode := range rawNodes {
+		node, ok := rawNode.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := node["id"].(string)
+		nodeType, _ := node["type"].(string)
+		title, _ := node["title"].(string)
+		countsByType[nodeType]++
+
+		meta, _ := node["metadata"].(map[string]any)
+		entry := map[string]any{
+			"id":    id,
+			"type":  nodeType,
+			"title": title,
+		}
+		if status := digestString(meta, "status"); status != "" {
+			entry["status"] = status
+		}
+		if parentID, _ := node["parentId"].(string); strings.TrimSpace(parentID) != "" {
+			entry["parentId"] = parentID
+		}
+		if nodeType == "frame" {
+			if frameMeta, ok := meta["frame"].(map[string]any); ok {
+				if collapsed, ok := frameMeta["collapsed"].(bool); ok {
+					entry["collapsed"] = collapsed
+				}
+			}
+			childIDs := make([]string, 0)
+			for _, candidate := range nodes {
+				if pid, _ := candidate["parentId"].(string); pid == id {
+					if cid, _ := candidate["id"].(string); cid != "" {
+						childIDs = append(childIDs, cid)
+					}
+				}
+			}
+			entry["childIds"] = childIDs
+			entry["childCount"] = len(childIDs)
+		}
+		if model := digestString(meta, "model"); model != "" {
+			entry["model"] = model
+		}
+		if seconds := digestString(meta, "seconds"); seconds != "" {
+			entry["seconds"] = seconds
+		}
+		if size := digestString(meta, "size"); size != "" {
+			entry["size"] = size
+		}
+		if vquality := digestString(meta, "vquality"); vquality != "" {
+			entry["vquality"] = vquality
+		}
+		if genAudio := digestString(meta, "generateAudio"); genAudio != "" {
+			entry["generateAudio"] = genAudio
+		}
+		if startID := digestString(meta, "videoStartFrameNodeId"); startID != "" {
+			entry["videoStartFrameNodeId"] = startID
+		}
+		if endID := digestString(meta, "videoEndFrameNodeId"); endID != "" {
+			entry["videoEndFrameNodeId"] = endID
+		}
+		if midID := digestString(meta, "videoMiddleFrameNodeId"); midID != "" {
+			entry["videoMiddleFrameNodeId"] = midID
+		}
+		if midTime, ok := digestFloat64(meta, "videoMiddleFrameTime"); ok && midTime >= 0 {
+			entry["videoMiddleFrameTime"] = midTime
+		}
+		if h3, ok := meta["videoH3Options"].(map[string]any); ok && len(h3) > 0 {
+			if mode := digestString(h3, "prompt_expansion_mode"); mode != "" {
+				entry["promptExpansionMode"] = mode
+			}
+			if level := digestString(h3, "damage_level"); level != "" {
+				entry["damageLevel"] = level
+			}
+			if seed, ok := digestInt64(h3, "seed"); ok {
+				entry["seed"] = seed
+			}
+		}
+		if opt := digestString(meta, "seedreamOptimize"); opt != "" {
+			entry["seedreamOptimize"] = opt
+		}
+		if retLast := digestString(meta, "returnLastFrame"); retLast != "" {
+			entry["returnLastFrame"] = retLast
+		}
+		if webSearch := digestString(meta, "videoWebSearch"); webSearch != "" {
+			entry["videoWebSearch"] = webSearch
+		}
+		if scenePreset := digestString(meta, "videoScenePreset"); scenePreset != "" && scenePreset != "none" {
+			entry["videoScenePreset"] = scenePreset
+		}
+		if dynamicRange := strings.ToLower(strings.TrimSpace(digestString(meta, "videoDynamicRange"))); dynamicRange == "hdr" {
+			entry["videoDynamicRange"] = dynamicRange
+		}
+		applyLocator := func(raw string) bool {
+			rid, isExt := classifyMediaLocator(raw)
+			if rid != "" {
+				entry["hasMedia"] = true
+				delete(entry, "mediaSource")
+				if _, hasRID := entry["resourceId"]; !hasRID {
+					entry["resourceId"] = rid
+				}
+				return true
+			}
+			if isExt {
+				if entry["hasMedia"] != true {
+					entry["hasMedia"] = false
+					entry["mediaSource"] = "external_url"
+				}
+			}
+			return false
+		}
+		if nodeType != "media-conversion" {
+			if !applyLocator(digestString(meta, "storageKey")) {
+				applyLocator(digestString(meta, "content"))
+			}
+		}
+		if ref, ok := ParseNodeProviderAsset(meta); ok && ref != nil && ref.URI != "" {
+			entry["hasMedia"] = true
+			delete(entry, "mediaSource")
+			pa := map[string]any{"uri": ref.URI}
+			if ref.SourceName != "" {
+				pa["sourceName"] = ref.SourceName
+			}
+			if len(ref.Protocols) > 0 {
+				pa["protocols"] = ref.Protocols
+			}
+			if len(ref.Models) > 0 {
+				pa["models"] = ref.Models
+			}
+			entry["providerAsset"] = pa
+		}
+		if assetID := digestString(meta, "assetId"); assetID != "" {
+			entry["assetId"] = assetID
+		}
+		if workflowKind := digestString(meta, "workflowKind"); workflowKind != "" {
+			entry["workflowKind"] = workflowKind
+			if workflowKind == "character" {
+				if cid := digestString(meta, "characterAssetId"); cid != "" {
+					entry["characterAssetId"] = cid
+				}
+				if cat := digestString(meta, "entityCategory"); cat != "" {
+					entry["entityCategory"] = cat
+				}
+				if ver, ok := digestInt64(meta, "entityVersion"); ok && ver > 0 {
+					entry["entityVersion"] = ver
+				} else if ver := parseVersionFromLabel(digestString(meta, "characterVersionId")); ver > 0 {
+					entry["entityVersion"] = ver
+				}
+				if repCount, ok := digestInt64(meta, "entityRepresentationCount"); ok && repCount >= 0 {
+					entry["entityRepresentationCount"] = repCount
+				}
+				if visualStatus := digestString(meta, "characterVisualStatus"); visualStatus != "" {
+					entry["characterVisualStatus"] = visualStatus
+				}
+				if voiceStatus := digestString(meta, "characterVoiceStatus"); voiceStatus != "" {
+					entry["characterVoiceStatus"] = voiceStatus
+				}
+				if voiceName := digestString(meta, "characterVoiceName"); voiceName != "" {
+					entry["characterVoiceName"] = voiceName
+				}
+				if coverURL := digestString(meta, "characterCoverUrl"); coverURL != "" {
+					applyLocator(coverURL)
+				}
+				if cid := digestString(meta, "characterAssetId"); cid != "" && callerMayReadAsset(ctx, cid) {
+					if resolved, err := resolveEntityCardReferenceAssets(ctx.UserID, node, ctx.Domain.OwnedAsset); err == nil {
+						repIDs := make([]string, 0, len(resolved.imageCandidates))
+						seenRep := map[string]bool{}
+						for _, cand := range resolved.imageCandidates {
+							if cand.resourceID != "" && !seenRep[cand.resourceID] {
+								seenRep[cand.resourceID] = true
+								repIDs = append(repIDs, cand.resourceID)
+							}
+						}
+						if len(repIDs) > 0 {
+							entry["hasMedia"] = true
+							delete(entry, "mediaSource")
+							if _, hasRID := entry["resourceId"]; !hasRID {
+								entry["resourceId"] = repIDs[0]
+							}
+							if len(repIDs) > 1 {
+								entry["representationResourceIds"] = repIDs
+							}
+						}
+					}
+				}
+				if locked, ok := meta["entityLocked"].(bool); ok && locked {
+					entry["entityLocked"] = true
+				}
+				if exclusive, ok := meta["entityProjectExclusive"].(bool); ok && exclusive {
+					entry["entityProjectExclusive"] = true
+				}
+			}
+		}
+		if nodeType == "media-conversion" {
+			if conv, ok := meta["mediaConversion"].(map[string]any); ok && len(conv) > 0 {
+				convSummary := map[string]any{}
+				if op := digestString(conv, "operation"); op != "" {
+					convSummary["operation"] = op
+				}
+				if st := digestString(conv, "status"); st != "" {
+					convSummary["status"] = st
+				}
+				if outKind := digestString(conv, "outputKind"); outKind != "" {
+					convSummary["outputKind"] = outKind
+				}
+				if len(convSummary) > 0 {
+					entry["mediaConversion"] = convSummary
+				}
+				if digestString(conv, "status") == "completed" {
+					if !applyLocator(digestString(conv, "resultStorageKey")) {
+						if !applyLocator(digestString(meta, "storageKey")) {
+							applyLocator(digestString(meta, "content"))
+						}
+					}
+				}
+			}
+		}
+		if nodeType == "drawing" {
+			if engine := digestString(meta, "drawingEngine"); engine != "" {
+				entry["drawingEngine"] = engine
+			}
+			if shapes, ok := digestInt64(meta, "drawingShapeCount"); ok && shapes > 0 {
+				entry["drawingShapeCount"] = shapes
+			}
+			if drawingID := digestString(meta, "drawingId"); drawingID != "" {
+				entry["drawingId"] = drawingID
+				if rid := drawingResourceByID[drawingID]; rid != "" {
+					entry["hasMedia"] = true
+					entry["resourceId"] = rid
+					delete(entry, "mediaSource")
+				}
+			}
+			if _, hasRID := entry["resourceId"]; !hasRID {
+				for _, key := range []string{"drawingPreviewStorageKey", "drawingPreviewUrl"} {
+					if rawVal := digestString(meta, key); rawVal != "" {
+						if applyLocator(rawVal) {
+							break
+						}
+					}
+				}
+			}
+			if _, hasMedia := entry["hasMedia"]; !hasMedia {
+				entry["hasMedia"] = false
+			}
+		}
+		if nodeType == "batch-table" {
+			if bt, ok := meta["batchTable"].(map[string]any); ok {
+				if op := digestString(bt, "operation"); op != "" {
+					entry["batchOperation"] = op
+				}
+				if rows, ok := bt["rows"].([]any); ok {
+					entry["batchRowCount"] = len(rows)
+				}
+			}
+		}
+		if taskID := digestString(meta, "taskId"); taskID != "" {
+			entry["taskId"] = taskID
+		}
+		if dur, ok := digestInt64(meta, "durationMs"); ok && dur > 0 {
+			entry["durationMs"] = dur
+		}
+		promptText := digestString(meta, "composerContent")
+		if promptText == "" {
+			promptText = digestString(meta, "prompt")
+		}
+		if promptText == "" && (nodeType == "text" || nodeType == "markdown") {
+			promptText = digestString(meta, "content")
+		}
+		if preview := truncateDigestText(promptText, digestPromptPreviewRunes); preview != "" {
+			entry["textPreview"] = preview
+		}
+		if script, ok := meta["storyboard"].(map[string]any); ok {
+			if rows, ok := script["rows"].([]any); ok {
+				entry["storyboardRowCount"] = len(rows)
+			}
+		} else if script, ok := meta["storyboardScript"].(map[string]any); ok {
+			if rows, ok := script["rows"].([]any); ok {
+				entry["storyboardRowCount"] = len(rows)
+			}
+		}
+		if ds, ok := meta["directorStage"].(map[string]any); ok && len(ds) > 0 {
+			dsSummary := map[string]any{}
+			if activeShot := digestString(ds, "activeShotId"); activeShot != "" {
+				dsSummary["activeShotId"] = activeShot
+			}
+			if stage, ok := ds["stage"].(map[string]any); ok {
+				if kind := digestString(stage, "kind"); kind != "" {
+					dsSummary["stageKind"] = kind
+				}
+				if tpl := digestString(stage, "templateId"); tpl != "" {
+					dsSummary["templateId"] = tpl
+				}
+				if recMode := digestString(stage, "reconstructionMode"); recMode != "" {
+					dsSummary["reconstructionMode"] = recMode
+				}
+				if depthRes := digestString(stage, "depthMapResourceId"); depthRes != "" {
+					dsSummary["hasDepthMap"] = true
+				}
+			}
+			if cast, ok := ds["cast"].([]any); ok {
+				dsSummary["castCount"] = len(cast)
+			}
+			if shots, ok := ds["shots"].([]any); ok {
+				dsSummary["shotCount"] = len(shots)
+			}
+			if digestString(meta, "directorCoverStorageKey") != "" || digestString(meta, "directorCoverUrl") != "" || digestString(meta, "directorFirstFrameStorageKey") != "" {
+				dsSummary["hasCover"] = true
+			}
+			entry["directorSummary"] = dsSummary
+		} else if legacyID := digestString(meta, "directorSceneId"); legacyID != "" {
+			entry["directorLegacyReadOnly"] = true
+		}
+		if len(incoming[id]) > 0 {
+			entry["incomingIds"] = incoming[id]
+		}
+		if len(outgoing[id]) > 0 {
+			entry["outgoingIds"] = outgoing[id]
+		}
+		nodes = append(nodes, entry)
+	}
+
+	result := map[string]any{
+		"canvasId":     canvasID,
+		"title":        digestString(doc, "title"),
+		"revision":     canvasRevision(doc),
+		"nodeCount":    len(nodes),
+		"edgeCount":    len(edges),
+		"countsByType": countsByType,
+		"nodes":        nodes,
+	}
+	if timeline, ok := doc["timeline"].(map[string]any); ok && len(timeline) > 0 {
+		result["timeline"] = summarizeDigestTimeline(timeline)
+	}
+	if stale := detectCanvasStaleEntityShots(doc, ctx.Domain, ctx.UserID); len(stale) > 0 {
+		result["staleEntityShots"] = stale
+	}
+	return result, nil
+}
+
+func summarizeDigestTimeline(timeline map[string]any) map[string]any {
+	out := map[string]any{}
+	subtitleCount := 0
+	countSubtitleClips := func(clips []any) {
+		for _, rawClip := range clips {
+			if clip, ok := rawClip.(map[string]any); ok {
+				if kind, _ := clip["kind"].(string); strings.EqualFold(strings.TrimSpace(kind), "subtitle") {
+					subtitleCount++
+				}
+			}
+		}
+	}
+	if tracks, ok := timeline["tracks"].([]any); ok {
+		clipCount := 0
+		for _, rawTrack := range tracks {
+			if track, ok := rawTrack.(map[string]any); ok {
+				if clips, ok := track["clips"].([]any); ok {
+					clipCount += len(clips)
+					countSubtitleClips(clips)
+				}
+			}
+		}
+		out["trackCount"] = len(tracks)
+		out["clipCount"] = clipCount
+	}
+	if clips, ok := timeline["clips"].([]any); ok && len(clips) > 0 {
+		out["clipCount"] = len(clips)
+		subtitleCount = 0
+		countSubtitleClips(clips)
+	}
+	if subtitles, ok := timeline["subtitles"].([]any); ok && len(subtitles) > 0 {
+		subtitleCount = len(subtitles)
+	}
+	if captions, ok := timeline["captions"].([]any); ok && len(captions) > 0 {
+		subtitleCount = len(captions)
+	}
+	if subtitleCount > 0 {
+		out["subtitleCount"] = subtitleCount
+	}
+	if dur, ok := digestInt64(timeline, "durationMs"); ok && dur > 0 {
+		out["durationMs"] = dur
+	}
+	return out
+}
+
+func digestString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	v, _ := m[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func digestInt64(m map[string]any, key string) (int64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return int64(v), true
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	case json.Number:
+		if parsed, err := v.Int64(); err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+func digestFloat64(m map[string]any, key string) (float64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return v, true
+	case int64:
+		return float64(v), true
+	case int:
+		return float64(v), true
+	case json.Number:
+		if parsed, err := v.Float64(); err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+func truncateDigestText(text string, maxRunes int) string {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))
+	if trimmed == "" || maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= maxRunes {
+		return trimmed
+	}
+	return string(runes[:maxRunes]) + "…"
+}

@@ -1,0 +1,317 @@
+import { ChevronRight, Moon, PanelLeftClose, PanelLeftOpen, Settings, Sun } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from "react";
+import { Link, useLocation } from "react-router";
+
+import { WorkspaceActiveProjects } from "@/components/layout/workspace-active-projects";
+import { WorkspaceBrandLink } from "@/components/layout/workspace-brand-link";
+import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
+import { Kbd } from "@/components/ui/base/kbd";
+import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
+import { getSettingsShortcutLabel } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
+import { preloadWorkspaceRoute } from "@/lib/workspace-route-modules";
+import { isCanvasEditorPath } from "@/lib/workspace-routes";
+import { useActiveTheme, useCanvasThemeStore } from "@/stores/canvas/use-canvas-theme-store";
+import { useSettingsModalStore } from "@/stores/use-settings-modal-store";
+import { useWorkspaceSettingsStore } from "@/stores/use-workspace-settings-store";
+import { WorkspaceSidebarTooltip } from "./workspace-sidebar-tooltip";
+
+export type WorkspaceNavItem = {
+    id: string;
+    title: string;
+    icon?: ComponentType<{ className?: string; strokeWidth?: number }>;
+    to?: string;
+    shortcut?: string;
+    badge?: string | number;
+    disabled?: boolean;
+    action?: "search";
+    children?: WorkspaceNavItem[];
+};
+
+type WorkspaceNavGroup = {
+    heading?: string;
+    items: WorkspaceNavItem[];
+};
+
+function toolItem(slug: NavigationToolSlug, to: string): WorkspaceNavItem {
+    const tool = navigationTools.find((item) => item.slug === slug);
+    return { id: slug, title: tool?.label ?? slug, icon: tool?.icon, to };
+}
+
+export function buildLingshuWorkspaceNav(): { groups: WorkspaceNavGroup[] } {
+    return {
+        groups: [
+            {
+                items: [
+                    { ...toolItem("canvas", "/project"), title: "项目" },
+                    { ...toolItem("assets", "/assets"), title: "资产" },
+                ],
+            },
+        ],
+    };
+}
+
+function WorkspaceSwitcher({ collapsed, onNavigate, onExpand, onCollapse }: { collapsed: boolean; onNavigate: () => void; onExpand: () => void; onCollapse: () => void }) {
+    return (
+        <div className={cn("app-workspace-sidebar-brand-row relative shrink-0", collapsed && "app-workspace-sidebar-rail-header")}>
+            <WorkspaceBrandLink className="app-workspace-sidebar-brand-button group" showWordmark={!collapsed} onNavigate={onNavigate} />
+            {collapsed ? (
+                <WorkspaceSidebarTooltip title="展开侧栏">
+                    <button type="button" className="app-workspace-sidebar-rail-button" aria-label="展开侧栏菜单" onClick={onExpand}>
+                        <PanelLeftOpen className="size-4" strokeWidth={1.7} />
+                    </button>
+                </WorkspaceSidebarTooltip>
+            ) : (
+                <button type="button" className="app-workspace-sidebar-collapse-button" aria-label="收起侧栏" title="收起侧栏" onClick={onCollapse}>
+                    <PanelLeftClose className="size-4" strokeWidth={1.7} />
+                </button>
+            )}
+        </div>
+    );
+}
+
+function NavItem({
+    item,
+    activeId,
+    onSelect,
+    onOpenSearch,
+    level = 0,
+    collapsed = false,
+}: {
+    item: WorkspaceNavItem;
+    activeId: string;
+    onSelect: (id: string) => void;
+    onOpenSearch: () => void;
+    level?: number;
+    collapsed?: boolean;
+}) {
+    const isActive = activeId === item.id;
+    const hasChildren = Boolean(item.children?.length);
+    const [isOpen, setIsOpen] = useState(false);
+
+    useEffect(() => {
+        if (isActive && hasChildren) setIsOpen(true);
+    }, [isActive, hasChildren]);
+
+    const Icon = item.icon;
+    const rowStyle = collapsed || level === 0 ? undefined : ({ paddingLeft: `${level * 12 + 10}px` } as CSSProperties);
+
+    const rowContent = (
+        <>
+            <span className="app-workspace-nav-main flex min-w-0 items-center gap-2.5">
+                {Icon ? (
+                    <span className="app-workspace-nav-icon" aria-hidden>
+                        <Icon className="size-4 shrink-0" strokeWidth={1.8} />
+                    </span>
+                ) : (
+                    <span className="size-1.5 shrink-0 rounded-full bg-current opacity-40" aria-hidden />
+                )}
+                {!collapsed ? <span className="app-workspace-nav-title truncate">{item.title}</span> : null}
+            </span>
+            <span className="app-workspace-nav-meta flex shrink-0 items-center gap-2">
+                {item.disabled && !collapsed ? <span className="text-[var(--fs-caption)] font-normal text-foreground/40">正在开发</span> : null}
+                {item.shortcut ? (
+                    <Kbd className="hidden group-hover:inline-flex">{item.shortcut}</Kbd>
+                ) : null}
+                {item.badge !== undefined ? <span className="flex min-w-5 items-center justify-center rounded-full bg-primary/10 px-1.5 py-0.5 text-[var(--fs-caption)] font-medium tabular-nums text-primary">{item.badge}</span> : null}
+                {hasChildren ? <ChevronRight className={cn("size-3.5 shrink-0 text-foreground/40 transition-transform duration-200", isOpen && "rotate-90")} strokeWidth={2} /> : null}
+            </span>
+        </>
+    );
+
+    const rowClassName = cn(
+        "app-workspace-nav-link group relative flex w-full items-center justify-between gap-2 rounded-[var(--r-md)] text-[var(--fs-body)] select-none",
+        collapsed && "is-collapsed",
+        item.disabled ? "is-disabled text-foreground/30" : isActive ? "is-active" : "text-foreground/62 hover:bg-surface-hover hover:text-foreground",
+    );
+    const handleClick = () => {
+        if (item.action === "search") {
+            onOpenSearch();
+            return;
+        }
+        if (hasChildren) {
+            setIsOpen((open) => !open);
+            return;
+        }
+        onSelect(item.id);
+    };
+
+    const linkTo = item.to;
+    const disabledLabel = item.disabled ? `${item.title}：正在开发` : undefined;
+
+    const control = linkTo && !item.disabled ? (
+        <Link
+            to={linkTo}
+            className={rowClassName}
+            data-nav-id={item.id}
+            style={rowStyle}
+            aria-label={collapsed ? item.title : undefined}
+            aria-current={isActive ? "page" : undefined}
+            onClick={handleClick}
+            onFocus={() => preloadWorkspaceRoute(linkTo)}
+            onPointerDown={() => preloadWorkspaceRoute(linkTo)}
+            onPointerEnter={() => preloadWorkspaceRoute(linkTo)}
+        >
+            {rowContent}
+        </Link>
+    ) : item.disabled ? (
+        <span className={rowClassName} data-nav-id={item.id} style={rowStyle} aria-disabled="true" title={disabledLabel}>
+            {rowContent}
+        </span>
+    ) : (
+        <button type="button" className={rowClassName} data-nav-id={item.id} style={rowStyle} aria-label={collapsed ? item.title : undefined} onClick={handleClick} aria-expanded={hasChildren ? isOpen : undefined}>
+            {rowContent}
+        </button>
+    );
+
+    return (
+        <div className="flex w-full flex-col">
+            {collapsed ? <WorkspaceSidebarTooltip title={item.title}>{control}</WorkspaceSidebarTooltip> : control}
+
+            {hasChildren && !collapsed ? (
+                <div className={cn("grid transition-[grid-template-rows,opacity] duration-300 ease-in-out", isOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}>
+                    <div className="relative flex min-h-0 flex-col gap-0.5 overflow-hidden pt-0.5">
+                        <span className="app-workspace-nav-guide-line" style={{ left: `${(level + 1) * 12 + 12.5}px` }} />
+                        {item.children!.map((child) => (
+                            <NavItem key={child.id} item={child} activeId={activeId} onSelect={onSelect} onOpenSearch={onOpenSearch} level={level + 1} collapsed={false} />
+                        ))}
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+function NavGroup({ group, activeId, onNavigate, onOpenSearch, collapsed }: { group: WorkspaceNavGroup; activeId: string; onNavigate: () => void; onOpenSearch: () => void; collapsed: boolean }) {
+    const content = (
+        <div className="app-workspace-nav-group-list flex flex-col gap-1">
+            {group.items.map((item) => (
+                <NavItem key={item.id} item={item} activeId={activeId} onSelect={onNavigate} onOpenSearch={onOpenSearch} collapsed={collapsed} />
+            ))}
+        </div>
+    );
+
+    if (!group.heading || collapsed) {
+        return <div className="app-workspace-nav-group flex shrink-0 flex-col" data-nav-group-heading={group.heading || ""}>{content}</div>;
+    }
+
+    return (
+        <div className="app-workspace-nav-group flex shrink-0 flex-col" data-nav-group-heading={group.heading}>
+            <span className="app-workspace-nav-section-heading">{group.heading}</span>
+            {content}
+        </div>
+    );
+}
+
+export function WorkspaceSidebarNav({ collapsed, onNavigate, onOpenSearch, onExpand, onCollapse }: { collapsed: boolean; onNavigate: () => void; onOpenSearch: () => void; onExpand: () => void; onCollapse: () => void }) {
+    const theme = useActiveTheme();
+    const updateWorkspaceSettings = useWorkspaceSettingsStore((state) => state.updateSettings);
+    const themeSaveFailed = useWorkspaceSettingsStore((state) => state.failedSettings.has("theme"));
+    const themeActionLabel = theme === "dark" ? "切换到浅色模式" : "切换到深色模式";
+    const { pathname } = useLocation();
+    const settingsOpen = useSettingsModalStore((state) => state.open);
+    const closeSettingsModal = useSettingsModalStore((state) => state.closeSettings);
+
+    const { groups } = useMemo(() => buildLingshuWorkspaceNav(), []);
+
+    const rawSlug = pathname.split("/").filter(Boolean)[0] || "project";
+    const slug = rawSlug === "project" || rawSlug === "projects" || rawSlug === "canvas"
+        ? "canvas"
+        : rawSlug;
+    const activeId = isCanvasEditorPath(pathname) ? "" : slug;
+    const settingsActive = settingsOpen || slug === "settings";
+
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const [scrollState, setScrollState] = useState({ hasTopFade: false, hasBottomFade: false });
+    const handleScroll = () => {
+        const element = scrollRef.current;
+        if (!element) return;
+        const { scrollTop, scrollHeight, clientHeight } = element;
+        setScrollState({
+            hasTopFade: scrollTop > 0,
+            hasBottomFade: scrollTop + clientHeight < scrollHeight - 1,
+        });
+    };
+    useEffect(() => {
+        handleScroll();
+    }, [groups]);
+
+    const settingsShortcut = getSettingsShortcutLabel();
+    const settingsLink = (
+        <Link
+            to="/settings"
+            className={cn(
+                "app-workspace-nav-link app-workspace-settings-trigger group relative flex w-full items-center justify-between gap-2 rounded-[var(--r-md)] text-[var(--fs-body)] transition-[color,background-color] duration-150 select-none",
+                collapsed && "is-collapsed",
+                settingsActive && "is-active",
+            )}
+            data-nav-id="settings"
+            aria-label={collapsed ? `设置（${settingsShortcut}）` : "设置"}
+            aria-current={settingsActive ? "page" : undefined}
+            onClick={() => {
+                closeSettingsModal();
+                onNavigate();
+            }}
+            onFocus={() => preloadWorkspaceRoute("/settings")}
+            onPointerDown={() => preloadWorkspaceRoute("/settings")}
+            onPointerEnter={() => preloadWorkspaceRoute("/settings")}
+        >
+            <span className="app-workspace-nav-main flex min-w-0 items-center gap-2.5">
+                <span className="app-workspace-nav-icon relative" aria-hidden="true">
+                    <Settings className="size-4 shrink-0" strokeWidth={1.8} />
+                </span>
+                {!collapsed ? <span className="app-workspace-nav-title truncate">设置</span> : null}
+            </span>
+            {!collapsed ? <Kbd className="app-workspace-settings-kbd hidden group-hover:inline-flex">{settingsShortcut}</Kbd> : null}
+        </Link>
+    );
+
+    return (
+        <div className={cn("app-workspace-sidebar-nav flex h-full shrink-0 flex-col", collapsed && "is-collapsed")}>
+            <WorkspaceSwitcher collapsed={collapsed} onNavigate={onNavigate} onExpand={onExpand} onCollapse={onCollapse} />
+
+            <div
+                ref={scrollRef}
+                onScroll={handleScroll}
+                className={cn(
+                    "app-workspace-sidebar-scroll-area flex min-h-0 flex-1 flex-col overflow-y-auto",
+                    collapsed && "is-collapsed",
+                    scrollState.hasTopFade && "has-top-fade",
+                    scrollState.hasBottomFade && "has-bottom-fade",
+                )}
+            >
+                {groups.map((group, index) => (
+                    <NavGroup key={index} group={group} activeId={activeId} onNavigate={onNavigate} onOpenSearch={onOpenSearch} collapsed={collapsed} />
+                ))}
+                <WorkspaceActiveProjects collapsed={collapsed} onNavigate={onNavigate} />
+            </div>
+
+            <div className="app-workspace-sidebar-footer shrink-0">
+                {themeSaveFailed && <p role="alert" className="px-1 pb-1 text-[var(--fs-caption)] text-destructive">主题保存失败，请重试</p>}
+                <div className={cn("app-workspace-sidebar-utility-row", collapsed && "is-collapsed")}>
+                    <div className="app-workspace-sidebar-settings-row">
+                        {collapsed ? <WorkspaceSidebarTooltip title={`设置（${settingsShortcut}）`}>{settingsLink}</WorkspaceSidebarTooltip> : settingsLink}
+                    </div>
+                    <WorkspaceSidebarTooltip title={themeActionLabel}>
+                        <span className="app-workspace-theme-trigger">
+                            <AnimatedThemeToggler
+                                theme={theme}
+                                onThemeChange={(nextTheme) => {
+                                    const canvasThemeState = useCanvasThemeStore.getState();
+                                    if (canvasThemeState.active && !canvasThemeState.followGlobal) {
+                                        useCanvasThemeStore.setState({ theme: nextTheme, followGlobal: true });
+                                    }
+                                    void updateWorkspaceSettings({ theme: nextTheme });
+                                }}
+                                aria-label={themeActionLabel}
+                                className="app-workspace-theme-action"
+                            >
+                                {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+                            </AnimatedThemeToggler>
+                        </span>
+                    </WorkspaceSidebarTooltip>
+                </div>
+            </div>
+        </div>
+    );
+}

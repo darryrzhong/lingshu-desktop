@@ -1,0 +1,199 @@
+name: Release Prompt Template Pack
+
+on:
+  workflow_dispatch:
+    inputs:
+      pack_version:
+        description: "Optional pack version (default: UTC YYYY.MM.DD)"
+        required: false
+        type: string
+        default: ""
+      force_rebuild:
+        description: "Rebuild and republish even when upstream commit SHA is unchanged"
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    # Weekly sync check every Monday at 04:00 UTC
+    - cron: "0 4 * * 1"
+
+concurrency:
+  group: release-prompt-templates
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM_REPO: freestylefly/awesome-gpt-image-2
+      RELEASE_TAG: prompt-templates-latest
+    steps:
+      - name: Guard against publishing to upstream BeefTV repository
+        run: |
+          set -euo pipefail
+          repo_lower="$(printf '%s' "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          if [ "$repo_lower" = "glanderness/beeftv" ]; then
+            echo "::error::Refusing to publish prompt templates pack to upstream BeefTV repository."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check upstream commit against published prompt-templates-release.json
+        id: check
+        run: |
+          set -euo pipefail
+          upstream_sha="$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" refs/heads/main | awk '{print $1}')"
+          if [ -z "$upstream_sha" ]; then
+            echo "::error::Failed to resolve latest commit SHA for ${UPSTREAM_REPO}"
+            exit 1
+          fi
+          echo "upstream_sha=${upstream_sha}" >> "$GITHUB_OUTPUT"
+
+          existing_ref=""
+          if gh release download "$RELEASE_TAG" \
+            --pattern "prompt-templates-release.json" \
+            --output "$RUNNER_TEMP/existing-release.json" \
+            --clobber >/dev/null 2>&1; then
+            existing_ref="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("upstreamRef", ""))' "$RUNNER_TEMP/existing-release.json")"
+          fi
+          echo "existing_ref=${existing_ref}" >> "$GITHUB_OUTPUT"
+
+          force_rebuild="${{ inputs.force_rebuild || false }}"
+          if [ "$force_rebuild" != "true" ] && [ -n "$existing_ref" ] && [ "$existing_ref" = "$upstream_sha" ]; then
+            echo "Upstream ${UPSTREAM_REPO} is unchanged at ${upstream_sha}; skipping rebuild."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Build required (upstream=${upstream_sha}, existing=${existing_ref:-none}, force=${force_rebuild})."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install WebP encoder (cwebp)
+        if: steps.check.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends webp
+          cwebp -version
+
+      - name: Set up Python
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Shallow clone upstream dataset
+        if: steps.check.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/awesome-gpt-image-2"
+          git clone --depth 1 "https://github.com/${UPSTREAM_REPO}.git" "$RUNNER_TEMP/awesome-gpt-image-2"
+          cloned_sha="$(git -C "$RUNNER_TEMP/awesome-gpt-image-2" rev-parse HEAD)"
+          echo "Cloned ${UPSTREAM_REPO} at ${cloned_sha}"
+
+      - name: Build and self-verify prompt template pack
+        if: steps.check.outputs.should_build == 'true'
+        id: build
+        run: |
+          set -euo pipefail
+          pack_version="${{ inputs.pack_version }}"
+          if [ -z "$pack_version" ]; then
+            pack_version="$(date -u +%Y.%m.%d)"
+          fi
+          if ! printf '%s' "$pack_version" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]*$'; then
+            echo "::error::Invalid pack_version: ${pack_version}"
+            exit 1
+          fi
+
+          python3 scripts/build-prompt-template-pack.py \
+            --pack-version "$pack_version" \
+            --release-repo "${{ github.repository }}" \
+            --release-tag "$RELEASE_TAG" \
+            --source-dir "$RUNNER_TEMP/awesome-gpt-image-2" \
+            --out-dir dist/prompt-template-pack \
+            --concurrency 6
+
+          zip_name="lingshu-prompt-templates-v${pack_version}.zip"
+          echo "pack_version=${pack_version}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${zip_name}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish pack to fixed tag prompt-templates-latest (never hijack /releases/latest)
+        if: steps.check.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          release_json="dist/prompt-template-pack/prompt-templates-release.json"
+          zip_name="${{ steps.build.outputs.zip_name }}"
+          zip_path="dist/prompt-template-pack/${zip_name}"
+
+          python3 - "$release_json" "$RUNNER_TEMP/release-notes.md" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1], encoding="utf-8"))
+          mb = doc["sizeBytes"] / (1024 * 1024)
+          notes = f"""Lingshu Desktop offline prompt template pack (`{doc['packVersion']}`).
+
+          - Upstream source: `{doc['upstreamRepo']}` (`{doc['upstreamRef']}`)
+          - Template count: `{doc['caseCount']}`
+          - Archive: `{doc['zipFileName']}` ({mb:.2f} MiB)
+          - SHA-256: `{doc['sha256']}`
+          - Published at: `{doc['publishedAt']}`
+
+          This release uses the fixed tag `prompt-templates-latest` with `--latest=false` so desktop app version releases are unaffected.
+          """
+          open(sys.argv[2], "w", encoding="utf-8").write(notes)
+          PY
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            # Upload zip BEFORE manifest so clients never observe a manifest referencing a missing zip.
+            gh release upload "$RELEASE_TAG" "$zip_path" --clobber
+            gh release upload "$RELEASE_TAG" "$release_json" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "Lingshu Prompt Templates Pack" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --prerelease=false \
+              --latest=false
+          else
+            gh release create "$RELEASE_TAG" \
+              "$zip_path" \
+              "$release_json" \
+              --target "$GITHUB_SHA" \
+              --title "Lingshu Prompt Templates Pack" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --prerelease=false \
+              --latest=false
+          fi
+
+      - name: Prune older zip assets (keep 2 newest versions)
+        if: steps.check.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          keep_zip="${{ steps.build.outputs.zip_name }}"
+          assets_json="$(gh release view "$RELEASE_TAG" --json assets)"
+          stale_assets="$(ASSETS_JSON="$assets_json" KEEP_ZIP="$keep_zip" python3 - <<'PY'
+          import json, os
+          data = json.loads(os.environ["ASSETS_JSON"])
+          keep_zip = os.environ["KEEP_ZIP"]
+          zips = [
+              a for a in data.get("assets", [])
+              if a.get("name", "").startswith("lingshu-prompt-templates-v") and a.get("name", "").endswith(".zip")
+          ]
+          # Sort newest first by updatedAt/createdAt, always pinning keep_zip at the front.
+          zips.sort(key=lambda a: (a.get("name") == keep_zip, a.get("updatedAt") or a.get("createdAt") or ""), reverse=True)
+          for asset in zips[2:]:
+              print(asset["name"])
+          PY
+          )"
+          if [ -n "$stale_assets" ]; then
+            while IFS= read -r asset_name; do
+              [ -z "$asset_name" ] && continue
+              echo "Pruning stale asset: ${asset_name}"
+              gh release delete-asset "$RELEASE_TAG" "$asset_name" --yes
+            done <<< "$stale_assets"
+          else
+            echo "No stale zip assets to prune."
+          fi

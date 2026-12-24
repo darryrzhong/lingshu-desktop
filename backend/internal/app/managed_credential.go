@@ -1,0 +1,38 @@
+package app
+
+import (
+	"infinite-canvas/backend/internal/beeftv"
+	"infinite-canvas/backend/internal/generation"
+)
+
+const managedBeefTVRef = beeftv.CredentialRef
+
+func (s *Service) SetBeefTV(connection *beeftv.Service) {
+	if s != nil {
+		s.beefTV = connection
+		s.platformDomain().SetWebMode(connection != nil && connection.IsWebMode())
+	}
+}
+
+func (s *Service) BeefTV() *beeftv.Service {
+	if s == nil {
+		return nil
+	}
+	return s.beefTV
+}
+
+func (s *Service) DiagnosticStatus() beeftv.DiagnosticSummary {
+	return s.BeefTV().DiagnosticStatus()
+}
+
+func (s *Service) lookupBeefTVCredential() (apiKey, baseURL, accountID, tokenID string, err error) {
+	return generation.LookupBeefTVCredential(s.beefTV, s.ReadLocalModelConfig)
+}
+
+func (s *Service) resolveChannelModelsRequest(input *ChannelModelsRequest) error {
+	return generation.ResolveChannelModelsRequest(input, s.beefTV, s.ReadLocalModelConfig)
+}
+
+func (s *Service) ResolveCustomRelayAPIKey(targetURL, incoming string) (string, error) {
+	return generation.ResolveCustomRelayKey(targetURL, incoming, s.beefTV, s.ReadLocalModelConfig)
+}
