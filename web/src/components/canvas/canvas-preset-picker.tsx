@@ -3,7 +3,7 @@ import { Input, Popover, Tooltip } from "antd";
 import { LayoutTemplate, Pencil, Plus, Search, Trash2, WandSparkles } from "lucide-react";
 
 import { canvasMenuClass, canvasThemes } from "@/lib/canvas-theme";
-import { CANVAS_BUILTIN_PRESETS, type CanvasPromptPreset } from "@/lib/prompts";
+import { type CanvasPromptPreset } from "@/lib/prompts";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
 import type { CanvasGenerationMode } from "@/types/canvas";
@@ -134,10 +134,17 @@ export function CanvasPresetPicker({
             ];
         });
         const normalized = query.trim().toLowerCase();
-        return [...userPresets, ...CANVAS_BUILTIN_PRESETS.filter((preset) => preset.modes.includes(mode)), ...skills].filter(
+        return [...userPresets, ...skills].filter(
             (preset) => !normalized || `${preset.name} ${preset.description} ${preset.prompt}`.toLowerCase().includes(normalized),
         );
     }, [customPresets, mode, query, skillReferences]);
+
+    const searchPlaceholder = skillReferences.some((reference) => Boolean(reference.skill)) ? "搜索自定义预设或已加入技能" : "搜索自定义预设";
+    const emptyMessage = query.trim()
+        ? "没有匹配的预设"
+        : trimmedCurrentPrompt
+          ? "暂无自定义预设，可点击上方保存当前提示词"
+          : "暂无自定义预设，输入提示词后可保存为预设";
 
     const content = (
         <div
@@ -153,7 +160,7 @@ export function CanvasPresetPicker({
                 allowClear
                 size="small"
                 prefix={<Search className="size-3.5" />}
-                placeholder="搜索预设或已加入技能"
+                placeholder={searchPlaceholder}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
             />
@@ -334,7 +341,7 @@ export function CanvasPresetPicker({
                     })
                 ) : (
                     <div className="py-8 text-center text-xs" style={{ color: theme.node.muted }}>
-                        没有匹配的预设
+                        {emptyMessage}
                     </div>
                 )}
             </div>

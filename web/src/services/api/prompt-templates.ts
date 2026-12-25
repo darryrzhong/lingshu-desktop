@@ -1,3 +1,4 @@
+import { isManagedDesktopWindowOrigin } from "@/lib/desktop-shell";
 import { apiBaseURL, http } from "@/services/api/request";
 
 export const PROMPT_TEMPLATES_QUERY_KEY = ["workspace", "lingshu", "prompt-templates"] as const;
@@ -157,14 +158,28 @@ export function isPromptTemplatePackBusy(state?: PromptTemplatePackState | null)
 }
 
 /**
- * Resolve backend-relative `/api/...` paths against the configured `apiBaseURL`
- * so `<img>` elements work identically in Vite dev proxy and Wails desktop runtime.
+ * Resolve the API prefix for native `<img>` and same-origin media fetches.
+ * Inside Wails desktop windows (`wails://`, `wails.localhost`, or secondary
+ * workspace windows), native media elements cannot attach `X-Desktop-Token` to
+ * cross-origin loopback URLs (`http://127.0.0.1:<port>/api/...`), so they must
+ * use same-origin `/api` where Go's desktop asset proxy injects the token.
+ */
+function promptTemplateApiBase(): string {
+    if (typeof window !== "undefined" && isManagedDesktopWindowOrigin(window.location)) {
+        return "/api";
+    }
+    return String(apiBaseURL || "/api").replace(/\/+$/, "");
+}
+
+/**
+ * Resolve backend-relative `/api/...` paths so `<img>` and media downloads work
+ * identically in Vite dev proxy, Web mode, and Wails desktop runtime.
  */
 export function resolvePromptTemplateApiUrl(rawUrl?: string | null): string {
     const trimmed = String(rawUrl || "").trim();
     if (!trimmed) return "";
     if (/^(?:https?:|data:|blob:)/i.test(trimmed)) return trimmed;
-    const base = String(apiBaseURL || "/api").replace(/\/+$/, "");
+    const base = promptTemplateApiBase();
     if (trimmed === "/api") return base;
     if (trimmed.startsWith("/api/")) return `${base}${trimmed.slice(4)}`;
     if (trimmed.startsWith("/")) return `${base}${trimmed}`;
@@ -178,7 +193,7 @@ export function promptTemplateMediaUrl(
 ): string {
     const cleanFile = filename.trim();
     if (!cleanFile) return "";
-    const base = String(apiBaseURL || "/api").replace(/\/+$/, "");
+    const base = promptTemplateApiBase();
     const suffix = packVersion?.trim() ? `?v=${encodeURIComponent(packVersion.trim())}` : "";
     return `${base}${PROMPT_TEMPLATES_BASE}/media/${variant}/${encodeURIComponent(cleanFile)}${suffix}`;
 }

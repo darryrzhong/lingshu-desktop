@@ -368,6 +368,7 @@ function TextContent({ node, theme, projectId, readOnly, isEditingContent, texta
                     className={`thin-scrollbar m-0 block h-full w-full resize-none appearance-none overflow-y-auto whitespace-pre-wrap break-words border-none bg-transparent px-4 pb-4 font-mono outline-none select-text ${hasReversePromptBar ? "pt-2.5" : "pt-0"}`}
                     style={textStyle}
                     value={node.metadata?.content || ""}
+                    placeholder="输入文本或提示词..."
                     references={mentionReferences}
                     highlightLabels={false}
                     onChange={(value) => onContentChange(node.id, value)}
@@ -390,21 +391,26 @@ function TextContent({ node, theme, projectId, readOnly, isEditingContent, texta
                 <div className={`thin-scrollbar block h-full w-full select-text overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-4 pb-4 font-mono ${hasReversePromptBar ? "pt-2.5" : "pt-0"}`} style={textStyle} onWheel={(event) => event.stopPropagation()}>
                     {node.metadata.content}
                 </div>
-            ) : <EmptyTextNodeContent theme={theme} />}
+            ) : <EmptyTextNodeContent theme={theme} readOnly={readOnly} />}
             </div>
         </div>
     );
 }
 
-function EmptyTextNodeContent({ theme }: Pick<CanvasNodeContentProps, "theme">) {
+function EmptyTextNodeContent({ theme, readOnly }: Pick<CanvasNodeContentProps, "theme" | "readOnly">) {
     return (
-        <div className="pointer-events-none flex h-full w-full flex-col overflow-hidden px-6 pb-4 pt-5" style={{ color: theme.node.text }} aria-hidden>
+        <div className="pointer-events-none flex h-full w-full flex-col overflow-hidden px-6 pb-4 pt-5" style={{ color: theme.node.text }}>
             <div className="flex flex-1 items-center justify-center">
-                <div className="canvas-node-empty-text-mark flex flex-col items-center gap-1.5 opacity-30">
-                    {[0, 1, 2, 3].map((line) => <span key={line} className="h-1 w-14 rounded-full" style={{ background: theme.node.text }} />)}
+                <div className="canvas-node-empty-text-mark flex flex-col items-center gap-3">
+                    <div className="flex flex-col items-center gap-1.5 opacity-30" aria-hidden>
+                        {[0, 1, 2, 3].map((line) => <span key={line} className="h-1 w-14 rounded-full" style={{ background: theme.node.text }} />)}
+                    </div>
+                    <span className="select-none text-xs font-medium tracking-wide" style={{ color: theme.node.muted }}>
+                        {readOnly ? "暂无文本内容" : "双击输入文本"}
+                    </span>
                 </div>
             </div>
-            <div className="canvas-node-text-footer border-t pt-2" style={{ borderColor: theme.node.stroke }} />
+            <div className="canvas-node-text-footer border-t pt-2" style={{ borderColor: theme.node.stroke }} aria-hidden />
         </div>
     );
 }

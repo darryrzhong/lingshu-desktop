@@ -1,4 +1,4 @@
-// Lingshu workspace palette: cool ink-slate neutrals with indigo-cyan brand accents.
+// Lingshu workspace palette: architectural gallery neutrals inspired by studio canvas workbenches.
 function parseHex(color: string): [number, number, number] {
     return [
         Number.parseInt(color.slice(1, 3), 16),
@@ -23,18 +23,19 @@ function palette(
     accent: string,
     accentHover: string,
     accentPressed: string,
+    accentFg: string,
     dark: boolean,
 ) {
     return {
         page, panel, control, muted, ink,
         accent, accentHover, accentPressed,
-        accentFg: "#ffffff",
+        accentFg,
         body: mix(muted, ink, 0.42),
-        hover: mix(panel, ink, dark ? 0.07 : 0.08),
-        selected: dark ? mix(panel, accent, 0.22) : mix(panel, accent, 0.12),
-        pressed: dark ? mix(panel, accent, 0.3) : mix(panel, accent, 0.18),
-        line: mix(panel, ink, dark ? 0.09 : 0.1),
-        edge: mix(panel, ink, dark ? 0.2 : 0.2),
+        hover: mix(panel, ink, dark ? 0.055 : 0.045),
+        selected: mix(panel, ink, dark ? 0.095 : 0.08),
+        pressed: mix(panel, ink, dark ? 0.135 : 0.12),
+        line: mix(panel, ink, dark ? 0.085 : 0.08),
+        edge: mix(panel, ink, dark ? 0.18 : 0.16),
         focus: accent,
         inverse: dark ? page : panel,
         actionHover: mix(ink, panel, 0.08),
@@ -43,6 +44,6 @@ function palette(
 }
 
 export const workspacePalette = {
-    light: palette("#f4f6fb", "#ffffff", "#ebf0f9", "#5b667d", "#111827", "#3b5bdb", "#314ec7", "#2840ab", false),
-    dark: palette("#0b0e14", "#111622", "#192030", "#8f9bb3", "#eef2ff", "#4f6ef7", "#6380ff", "#3f5ce0", true),
+    light: palette("#f5f5f5", "#ffffff", "#f2f2f2", "#636363", "#171717", "#171717", "#2b2b2b", "#3d3d3d", "#ffffff", false),
+    dark: palette("#111111", "#181818", "#222222", "#a1a1a1", "#f4f4f4", "#f4f4f4", "#e0e0e0", "#cccccc", "#111111", true),
 };

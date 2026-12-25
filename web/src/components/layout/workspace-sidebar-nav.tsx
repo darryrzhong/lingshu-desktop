@@ -45,6 +45,7 @@ export function buildLingshuWorkspaceNav(): { groups: WorkspaceNavGroup[] } {
                 items: [
                     { ...toolItem("canvas", "/project"), title: "项目" },
                     { ...toolItem("assets", "/assets"), title: "资产" },
+                    { ...toolItem("templates", "/templates"), title: "模板" },
                 ],
             },
         ],
@@ -58,12 +59,12 @@ function WorkspaceSwitcher({ collapsed, onNavigate, onExpand, onCollapse }: { co
             {collapsed ? (
                 <WorkspaceSidebarTooltip title="展开侧栏">
                     <button type="button" className="app-workspace-sidebar-rail-button" aria-label="展开侧栏菜单" onClick={onExpand}>
-                        <PanelLeftOpen className="size-4" strokeWidth={1.7} />
+                        <PanelLeftOpen className="size-4" strokeWidth={1.65} />
                     </button>
                 </WorkspaceSidebarTooltip>
             ) : (
                 <button type="button" className="app-workspace-sidebar-collapse-button" aria-label="收起侧栏" title="收起侧栏" onClick={onCollapse}>
-                    <PanelLeftClose className="size-4" strokeWidth={1.7} />
+                    <PanelLeftClose className="size-4" strokeWidth={1.65} />
                 </button>
             )}
         </div>
@@ -101,7 +102,7 @@ function NavItem({
             <span className="app-workspace-nav-main flex min-w-0 items-center gap-2.5">
                 {Icon ? (
                     <span className="app-workspace-nav-icon" aria-hidden>
-                        <Icon className="size-4 shrink-0" strokeWidth={1.8} />
+                        <Icon className="size-4 shrink-0" strokeWidth={1.65} />
                     </span>
                 ) : (
                     <span className="size-1.5 shrink-0 rounded-full bg-current opacity-40" aria-hidden />
@@ -258,7 +259,7 @@ export function WorkspaceSidebarNav({ collapsed, onNavigate, onOpenSearch, onExp
         >
             <span className="app-workspace-nav-main flex min-w-0 items-center gap-2.5">
                 <span className="app-workspace-nav-icon relative" aria-hidden="true">
-                    <Settings className="size-4 shrink-0" strokeWidth={1.8} />
+                    <Settings className="size-4 shrink-0" strokeWidth={1.65} />
                 </span>
                 {!collapsed ? <span className="app-workspace-nav-title truncate">设置</span> : null}
             </span>
@@ -306,7 +307,7 @@ export function WorkspaceSidebarNav({ collapsed, onNavigate, onOpenSearch, onExp
                                 aria-label={themeActionLabel}
                                 className="app-workspace-theme-action"
                             >
-                                {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+                                {theme === "dark" ? <Sun className="size-4" strokeWidth={1.65} /> : <Moon className="size-4" strokeWidth={1.65} />}
                             </AnimatedThemeToggler>
                         </span>
                     </WorkspaceSidebarTooltip>

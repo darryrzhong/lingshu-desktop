@@ -1,6 +1,6 @@
 /* BeefTV workspace shell — single authoritative desktop sidebar & chrome geometry. */
 .app-user-workspace.app-product-workspace {
-    --workspace-reference-sidebar: 240px;
+    --workspace-reference-sidebar: 228px;
     --workspace-reference-collapsed: 64px;
     --workspace-reference-topbar: 64px;
     --workspace-reference-page-bg: var(--user-page-bg);
@@ -10,7 +10,7 @@
 .app-user-workspace.app-product-workspace .app-workspace-shell,
 .app-user-workspace.app-product-workspace .app-workspace-stage { background: var(--user-page-bg); }
 .app-user-workspace .app-workspace-sidebar--canvas {
-    --workspace-reference-sidebar: 240px;
+    --workspace-reference-sidebar: 228px;
     --workspace-reference-collapsed: 64px;
 }
 .app-workspace-window-bar { display: none; }
@@ -68,14 +68,14 @@
 .dark :is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-footer {
     background: var(--user-surface);
 }
-:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-brand-row { min-height: 60px; padding: 12px 12px 6px 14px; }
-:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-brand-button { min-height: 40px; padding: 0 6px; color: var(--user-ink); }
-:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-brand-mark { width: 34px; height: 30px; border: 0; border-radius: 8px; color: var(--user-ink); background: var(--user-ink); }
-:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-brand-mark svg { color: var(--user-page-bg); }
-:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-brand-wordmark { color: var(--user-ink); font-size: 18px; font-style: italic; font-weight: 780; letter-spacing: -.045em; }
-:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-collapse-button { color: var(--user-ink-soft); }
-:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-collapse-button:hover { background: var(--user-surface-hover); color: var(--user-ink); }
-:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-scroll-area { gap: 12px; padding: 6px 12px 16px; }
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-brand-row { min-height: 54px; padding: 10px 10px 6px 12px; gap: 6px; }
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-brand-button { min-height: 36px; padding: 0 6px; border-radius: 10px; color: var(--user-ink); }
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-brand-mark { width: 26px; height: 26px; border: 0; border-radius: 7px; color: var(--user-ink); background: transparent; }
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-brand-mark svg { color: var(--user-ink); }
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-brand-wordmark { color: var(--user-ink); font-size: 15px; font-style: normal; font-weight: 620; letter-spacing: -.015em; }
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-collapse-button { width: 30px; height: 30px; border-radius: 9px; color: var(--user-ink-soft); }
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-collapse-button:hover { background: var(--ui-hover); color: var(--user-ink); }
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-scroll-area { gap: 14px; padding: 6px 10px 16px; }
 :is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-nav-group { gap: 4px; }
 :is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-nav-group + .app-workspace-nav-group { padding-top: 0; border-top: 0; }
 :is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-scroll-area.is-collapsed .app-workspace-nav-group + .app-workspace-nav-group { padding-top: 12px; border-top: 1px solid var(--user-border); }
@@ -99,11 +99,12 @@
     min-height: 36px;
     height: 36px;
     padding: 0 10px;
-    border-radius: 8px;
+    border-radius: 10px;
     color: var(--user-ink-muted);
-    font-size: 14px;
-    line-height: 22px;
-    font-weight: 400;
+    font-size: 13.5px;
+    line-height: 20px;
+    font-weight: 480;
+    transition: background-color 140ms cubic-bezier(.22, 1, .36, 1), color 140ms cubic-bezier(.22, 1, .36, 1);
 }
 :is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-nav-link[data-nav-id="new"] {
     min-height: 38px;
@@ -131,10 +132,57 @@
 :is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-nav-link .app-workspace-nav-icon svg { width: 17px; height: 17px; }
 :is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-nav-group-toggle { color: var(--user-ink-soft); }
 :is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-footer {
-    padding: 10px 12px 12px;
+    padding: 10px 10px 12px;
     border-top: 1px solid var(--user-border);
     background: var(--user-surface);
     box-shadow: none;
+}
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-utility-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+}
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-utility-row.is-collapsed {
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+}
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-settings-row {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-utility-row.is-collapsed .app-workspace-sidebar-settings-row {
+    flex: 0 0 auto;
+    width: auto;
+}
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-theme-trigger {
+    display: inline-flex;
+    flex: 0 0 auto;
+}
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-theme-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--user-ink-muted);
+    cursor: pointer;
+    transition: background-color 140ms cubic-bezier(.22, 1, .36, 1), color 140ms cubic-bezier(.22, 1, .36, 1);
+}
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-theme-action:hover,
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-theme-action:focus-visible {
+    background: var(--ui-hover);
+    color: var(--user-ink);
+    outline: none;
+}
+:is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-utility-row.is-collapsed .app-workspace-theme-action {
+    width: 40px;
+    height: 38px;
 }
 :is(.app-user-workspace.app-product-workspace .app-workspace-sidebar, .app-user-workspace .app-workspace-sidebar--canvas) .app-workspace-sidebar-footer .app-workspace-official-account {
     min-height: 34px;
@@ -221,12 +269,12 @@
 }
 .app-user-workspace.app-product-workspace .app-workspace-mobile-brand-name {
     font-size: 15px;
-    font-style: italic;
-    font-weight: 760;
-    letter-spacing: -.04em;
+    font-style: normal;
+    font-weight: 620;
+    letter-spacing: -.015em;
 }
 @media (max-width: 1500px) {
-    .app-user-workspace.app-product-workspace { --workspace-reference-sidebar: 240px; --workspace-reference-topbar: 64px; }
+    .app-user-workspace.app-product-workspace { --workspace-reference-sidebar: 228px; --workspace-reference-topbar: 64px; }
 }
 @media (max-width: 1023px) {
     .app-user-workspace.app-product-workspace .app-workspace-mobile-bar { display: flex; }

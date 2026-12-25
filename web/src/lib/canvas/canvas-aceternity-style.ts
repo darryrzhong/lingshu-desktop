@@ -22,6 +22,7 @@ export function canvasDockStyle(theme: CanvasTheme, color: string = theme.toolba
         "--dock-command-danger": theme.accent.danger,
         "--dock-tooltip-bg": theme.spatial.elevated,
         "--dock-tooltip-border": theme.toolbar.border,
+        "--dock-tooltip-text": theme.node.text,
         "--dock-switch-track": theme.node.panel,
         "--dock-switch-thumb": theme.accent.primary,
         "--dock-switch-thumb-text": theme.accent.onPrimary,

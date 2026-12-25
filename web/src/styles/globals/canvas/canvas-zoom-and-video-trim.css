@@ -18,37 +18,48 @@
             0 12px 28px rgba(0, 0, 0, 0.3);
     }
 
-    /* Bottom navigation follows the canvas theme while preserving equal
-       44px targets and the neutral active treatment. */
+    /* Bottom navigation adopts MeiGen-inspired obsidian studio capsule in light
+       mode and elevated charcoal capsule in dark mode, with crisp equal targets. */
     .libtv-main-dock {
-        height: 44px !important;
-        gap: 2px !important;
-        padding: 4px !important;
-        border: 1px solid;
-        border-radius: 15px !important;
-        color: var(--popover-foreground) !important;
+        height: 46px !important;
+        gap: 3px !important;
+        padding: 5px 6px !important;
+        border: 1px solid color-mix(in srgb, var(--ui-ink) 88%, var(--ui-inverse)) !important;
+        border-radius: 16px !important;
+        background: var(--ui-ink) !important;
+        color: var(--ui-inverse) !important;
+        box-shadow:
+            0 4px 14px rgba(0, 0, 0, 0.14),
+            0 14px 36px rgba(0, 0, 0, 0.16) !important;
         backdrop-filter: blur(var(--dock-blur)) saturate(var(--glass-saturate));
     }
 
     .libtv-main-dock .aceternity-dock-command {
-        border-radius: 10px !important;
-        color: var(--muted-foreground);
+        border-radius: 11px !important;
+        color: color-mix(in srgb, var(--ui-inverse) 76%, transparent);
     }
 
     .libtv-main-dock .aceternity-dock-command:not(.is-prominent):hover:not(:disabled),
     .libtv-main-dock .aceternity-dock-command:not(.is-prominent).is-active {
-        background: var(--surface-hover);
-        color: var(--foreground);
-    }
-
-    .libtv-main-dock .aceternity-dock-command.is-prominent {
-        border-radius: 10px !important;
-        background: var(--ui-ink);
+        background: color-mix(in srgb, var(--ui-inverse) 15%, transparent);
         color: var(--ui-inverse);
     }
 
-    .libtv-main-dock .aceternity-dock-command.is-prominent:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--ui-ink) 90%, var(--ui-inverse));
+    .libtv-main-dock .aceternity-dock-command.is-active > span:first-child,
+    .libtv-main-dock .aceternity-dock-command.is-active > span:first-child svg {
+        color: var(--ui-inverse);
+    }
+
+    .libtv-main-dock .aceternity-dock-command.is-prominent {
+        border-radius: 11px !important;
+        background: color-mix(in srgb, var(--ui-inverse) 16%, transparent);
+        color: var(--ui-inverse);
+    }
+
+    .libtv-main-dock .aceternity-dock-command.is-prominent:hover:not(:disabled),
+    .libtv-main-dock .aceternity-dock-command.is-prominent.is-active {
+        background: color-mix(in srgb, var(--ui-inverse) 24%, transparent);
+        color: var(--ui-inverse);
     }
 
     /* Pair the add icon and surface in both themes. */
@@ -59,8 +70,52 @@
     }
 
     .libtv-main-dock .aceternity-dock-separator {
-        height: 20px !important;
+        height: 18px !important;
         margin-inline: 3px !important;
+        background: color-mix(in srgb, var(--ui-inverse) 16%, transparent);
+    }
+
+    .dark .libtv-main-dock {
+        border-color: color-mix(in srgb, var(--ui-edge) 72%, transparent) !important;
+        background: color-mix(in srgb, var(--ui-control) 94%, transparent) !important;
+        color: var(--ui-ink) !important;
+        box-shadow:
+            0 4px 16px rgba(0, 0, 0, 0.42),
+            0 14px 36px rgba(0, 0, 0, 0.44) !important;
+    }
+
+    .dark .libtv-main-dock .aceternity-dock-command {
+        color: var(--ui-muted);
+    }
+
+    .dark .libtv-main-dock .aceternity-dock-command:not(.is-prominent):hover:not(:disabled),
+    .dark .libtv-main-dock .aceternity-dock-command:not(.is-prominent).is-active {
+        background: var(--ui-hover);
+        color: var(--ui-ink);
+    }
+
+    .dark .libtv-main-dock .aceternity-dock-command.is-active > span:first-child,
+    .dark .libtv-main-dock .aceternity-dock-command.is-active > span:first-child svg {
+        color: var(--ui-ink);
+    }
+
+    .dark .libtv-main-dock .aceternity-dock-command.is-prominent {
+        background: var(--ui-selected);
+        color: var(--ui-ink);
+    }
+
+    .dark .libtv-main-dock .aceternity-dock-command.is-prominent:hover:not(:disabled),
+    .dark .libtv-main-dock .aceternity-dock-command.is-prominent.is-active {
+        background: var(--ui-pressed);
+        color: var(--ui-ink);
+    }
+
+    .dark .libtv-main-dock .aceternity-dock-command.is-prominent > span:first-child svg {
+        color: var(--ui-ink) !important;
+        stroke: var(--ui-ink) !important;
+    }
+
+    .dark .libtv-main-dock .aceternity-dock-separator {
         background: var(--ui-edge);
     }
 
@@ -69,20 +124,39 @@
         font-family: inherit;
     }
 
-    /* LibTV's lower-left controls float directly on the canvas. Keep the
-       existing dock semantics and hit targets, but remove the card-like
-       container treatment that belongs to standalone panels. */
+    /* Unified floating pill capsule for lower-left assets & zoom controls,
+       matching MeiGen's crisp studio utility bar. */
     .canvas-libtv-overlay-toolbar {
-        gap: 16px !important;
+        gap: 8px !important;
+        height: 36px;
+        padding: 0 6px 0 10px;
+        border-radius: 12px;
+        border: 1px solid color-mix(in srgb, var(--ui-edge) 60%, transparent);
+        background: color-mix(in srgb, var(--ui-panel) 92%, transparent);
+        backdrop-filter: blur(var(--dock-blur)) saturate(var(--glass-saturate));
+        box-shadow:
+            0 1px 3px rgba(0, 0, 0, 0.04),
+            0 6px 20px rgba(0, 0, 0, 0.05);
+    }
+
+    .dark .canvas-libtv-overlay-toolbar {
+        border-color: color-mix(in srgb, var(--ui-edge) 72%, transparent);
+        background: color-mix(in srgb, var(--ui-control) 90%, transparent);
+        box-shadow:
+            0 2px 10px rgba(0, 0, 0, 0.34),
+            0 8px 22px rgba(0, 0, 0, 0.32);
     }
 
     .canvas-libtv-overlay-toolbar .canvas-floating-dock {
+        height: 100%;
+        align-items: center;
         border: 0 !important;
         border-radius: 0 !important;
         background: transparent !important;
         box-shadow: none !important;
         backdrop-filter: none !important;
         padding-inline: 0 !important;
+        padding-bottom: 0 !important;
     }
 
     .canvas-libtv-overlay-toolbar button[aria-label="缩放画布"] {

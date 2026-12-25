@@ -14,7 +14,7 @@
     position: relative;
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-end;
+    align-items: center;
     justify-self: start;
     max-inline-size: 100%;
     pointer-events: auto;

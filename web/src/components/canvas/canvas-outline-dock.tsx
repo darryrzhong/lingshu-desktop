@@ -7,7 +7,7 @@ type Point = { x: number; y: number };
 type Drag = { id: number; start: Point; origin: Point; previous: Point | null };
 
 const inset = 8;
-const barHeight = 32;
+const barHeight = 36;
 const clamp = (value: number, max: number) => Math.max(inset, Math.min(value, max - inset));
 
 export function CanvasOutlineDock({ open, onOpenChange, panelId, count, children }: {

@@ -14,6 +14,40 @@
 }
 .pt-toolbar-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .pt-toolbar-title-group { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+
+/* macOS 桌面端内嵌标题栏：侧栏收起时避让左上角窗口控制与侧栏开关，并支持顶栏空白处拖拽 */
+@media (min-width: 1024px) {
+    .app-workspace-shell[data-workspace-titlebar] .pt-toolbar-sticky {
+        padding-top: 9px;
+    }
+
+    .app-workspace-shell[data-workspace-titlebar] .pt-toolbar-top {
+        transition: padding-inline-start var(--workspace-sidebar-motion);
+    }
+
+    .app-workspace-shell[data-workspace-titlebar] .app-workspace-sidebar[data-sidebar-compact] + .app-workspace-stage .pt-toolbar-top {
+        padding-inline-start: max(0px, calc(var(--workspace-window-control-inset) - var(--workspace-reference-collapsed) + 8px - 18px));
+    }
+}
+
+[data-desktop-titlebar="mac-inset"] .pt-toolbar-top {
+    --wails-draggable: drag;
+    -webkit-app-region: drag;
+}
+
+[data-desktop-titlebar="mac-inset"] .pt-toolbar-top :is(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    .ant-select,
+    [role="button"],
+    [role="combobox"]
+) {
+    --wails-draggable: no-drag;
+    -webkit-app-region: no-drag;
+}
 .pt-toolbar-title { margin: 0; font-size: 20px; font-weight: 620; line-height: 1.3; letter-spacing: -0.02em; color: var(--ui-ink); }
 .pt-toolbar-count { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ui-muted); }
 .pt-toolbar-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -444,6 +478,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .pt-toolbar-top,
     .pt-card-media,
     .pt-card-overlay,
     .pt-detail-img-original,

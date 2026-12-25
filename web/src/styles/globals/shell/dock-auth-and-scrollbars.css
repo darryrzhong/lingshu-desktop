@@ -145,7 +145,7 @@
     .aceternity-dock-command > span:first-child svg {
         width: 100%;
         height: 100%;
-        stroke-width: 1.8;
+        stroke-width: 1.65;
     }
 
     .aceternity-dock-command:hover:not(:disabled) {
@@ -247,7 +247,7 @@
     .aceternity-dock-tooltip {
         border-color: var(--dock-tooltip-border);
         background: var(--dock-tooltip-bg);
-        color: inherit;
+        color: var(--dock-tooltip-text, var(--ui-ink));
     }
 
     .aceternity-floating-panel {

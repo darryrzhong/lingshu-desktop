@@ -211,6 +211,7 @@ export function CanvasZoomControls({ scale, onScaleChange, onFitContent, onAutoA
 
             <FloatingDock
                 items={items}
+                size={desktopCompactDock ? "compact" : "default"}
                 className="canvas-floating-dock"
                 style={{
                     ...canvasDockStyle(theme),
